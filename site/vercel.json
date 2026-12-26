@@ -1,5 +1,11 @@
 {
+  "outputDirectory": ".",
+  "buildCommand": "node build.mjs",
   "rewrites": [
     { "source": "/admin", "destination": "/admin.html" }
+  ],
+  "redirects": [
+    { "source": "/docs", "destination": "/docs/", "permanent": true },
+    { "source": "/ios", "destination": "/ios.html", "permanent": true }
   ]
 }

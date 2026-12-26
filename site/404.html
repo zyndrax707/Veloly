@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#050014" />
+  <meta name="robots" content="noindex" />
+  <title>Page not found · Veloly</title>
+  <link rel="icon" href="/assets/veloly-mark.png" type="image/png" sizes="512x512" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Unbounded:wght@500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root{color-scheme:dark;--bg:#050014;--text:#f4f4f7;--muted:#a3a5b8;--line:#ffffff16;--accent:#9718ed;--accent-light:#d17aff}
+    *{box-sizing:border-box}html,body{min-height:100%;margin:0}body{display:grid;min-height:100vh;place-items:center;overflow:hidden;padding:28px;background:var(--bg);color:var(--text);font:500 15px/1.6 Manrope,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+    body:before,body:after{position:fixed;z-index:-1;content:"";pointer-events:none;border-radius:50%;filter:blur(100px);opacity:.5}
+    body:before{width:min(60vw,720px);height:min(55vw,600px);left:-10%;top:-20%;background:#7615b7}
+    body:after{width:min(50vw,560px);height:min(50vw,520px);right:-12%;bottom:-24%;background:#37217a}
+    main{width:min(100%,680px);text-align:center}
+    .brand{display:inline-flex;align-items:center;gap:10px;margin-bottom:50px;color:var(--text);font-size:16px;font-weight:800;letter-spacing:-.04em;text-decoration:none}
+    .brand img{width:34px;height:34px;border-radius:10px;box-shadow:0 0 28px #a531ff35}
+    .card{position:relative;overflow:hidden;padding:clamp(28px,6vw,54px);border:1px solid var(--line);border-radius:28px;background:linear-gradient(145deg,#17121fe8,#100b18eb);box-shadow:0 28px 100px #0006,inset 0 1px #ffffff0a;backdrop-filter:blur(20px)}
+    .number{margin:0;color:transparent;background:linear-gradient(120deg,#fff,#e3b4ff 55%,var(--accent-light));background-clip:text;-webkit-background-clip:text;font:700 clamp(76px,16vw,132px)/1 Unbounded,Manrope,sans-serif;letter-spacing:-.09em}
+    h1{margin:16px 0 8px;font:600 clamp(21px,4vw,27px)/1.3 Unbounded,Manrope,sans-serif;letter-spacing:-.045em}
+    .message{max-width:440px;margin:0 auto;color:var(--muted)}
+    .path{display:inline-block;max-width:100%;overflow:hidden;margin-top:18px;padding:7px 11px;border:1px solid var(--line);border-radius:9px;background:#ffffff08;color:#d4c7e4;font:12px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;text-overflow:ellipsis;white-space:nowrap}
+    nav{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:30px}
+    .button{display:inline-flex;min-height:44px;align-items:center;justify-content:center;padding:0 18px;border:1px solid var(--line);border-radius:999px;background:#ffffff09;color:var(--text);font-weight:700;text-decoration:none;transition:transform .2s,background .2s,border-color .2s}
+    .button:hover{transform:translateY(-2px);border-color:#ffffff30;background:#ffffff12}
+    .button.primary{border:0;background:linear-gradient(120deg,#cf61ff,var(--accent) 58%,#5b00b8);box-shadow:0 8px 30px #9718ed45}
+    .hint{margin:24px 0 0;color:#7e778b;font-size:12px}
+    @media(prefers-reduced-motion:reduce){*,*:before,*:after{scroll-behavior:auto!important;transition:none!important}}
+  </style>
+</head>
+<body>
+  <main>
+    <a class="brand" href="/" aria-label="Veloly home"><img src="/assets/veloly-mark.png" alt="" />Veloly</a>
+    <section class="card" aria-labelledby="title">
+      <p class="number" aria-hidden="true">404</p>
+      <h1 id="title">This page missed a beat.</h1>
+      <p class="message">We couldn’t find the page you’re looking for. It may have moved, or the link may be out of date.</p>
+      <code class="path" id="requested-path"></code>
+      <nav aria-label="Helpful links">
+        <a class="button primary" href="/">Back to Veloly</a>
+        <a class="button" href="/docs/">Documentation</a>
+        <a class="button" href="/ios.html">iPhone guide</a>
+      </nav>
+      <p class="hint">If you followed a link from this site, go home and try the navigation again.</p>
+    </section>
+  </main>
+  <script>document.getElementById("requested-path").textContent=location.pathname;</script>
+</body>
+</html>

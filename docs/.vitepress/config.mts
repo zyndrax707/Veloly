@@ -1,25 +1,29 @@
 import { defineConfig } from 'vitepress'
 
+const base = process.env.DOCS_BASE ?? '/Veloly/docs/'
+const home = base === '/docs/' ? '/' : 'https://zyndrax707.github.io/Veloly/'
+
 export default defineConfig({
   title: 'Veloly Docs',
   description: 'Guides and documentation for Veloly, the open-source music player.',
-  base: '/Veloly/docs/',
+  // GitHub Pages serves the repo under /Veloly; the Vercel site is deployed at the domain root.
+  base,
   lang: 'en',
   cleanUrls: true,
   appearance: 'force-dark',
   lastUpdated: true,
   head: [
-    ['link', { rel: 'icon', href: '/Veloly/assets/veloly-mark.png', type: 'image/png', sizes: '512x512' }],
+    ['link', { rel: 'icon', href: `${home}assets/veloly-mark.png`, type: 'image/png', sizes: '512x512' }],
     ['meta', { name: 'theme-color', content: '#000000' }],
   ],
   themeConfig: {
-    logo: { src: 'https://zyndrax707.github.io/Veloly/assets/veloly-mark.png', alt: 'Veloly' },
+      logo: { src: `${home}assets/veloly-mark.png`, alt: 'Veloly' },
     siteTitle: 'Docs',
     nav: [
-      { text: 'Features', link: 'https://zyndrax707.github.io/Veloly/#features', target: '_self', noIcon: true },
-      { text: 'Download', link: 'https://zyndrax707.github.io/Veloly/#download', target: '_self', noIcon: true },
-      { text: 'FAQ', link: 'https://zyndrax707.github.io/Veloly/#faq', target: '_self', noIcon: true },
-      { text: 'iOS guide', link: 'https://zyndrax707.github.io/Veloly/ios.html', target: '_self', noIcon: true },
+      { text: 'Features', link: `${home}#features`, target: '_self', noIcon: true },
+      { text: 'Download', link: `${home}#download`, target: '_self', noIcon: true },
+      { text: 'FAQ', link: `${home}#faq`, target: '_self', noIcon: true },
+      { text: 'iOS guide', link: `${home}ios.html`, target: '_self', noIcon: true },
       { text: 'Docs', link: '/', activeMatch: '^/' },
     ],
     sidebar: [
@@ -34,6 +38,7 @@ export default defineConfig({
           { text: 'Lyrics', link: '/guide/lyrics' },
           { text: 'Sound and appearance', link: '/guide/sound' },
           { text: 'Listen offline', link: '/guide/offline' },
+          { text: 'Playback recovery and device checks', link: '/guide/playback-reliability' },
           { text: 'Privacy and network use', link: '/guide/privacy' },
           { text: 'Troubleshooting', link: '/guide/troubleshooting' },
         ],
