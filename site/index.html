@@ -169,8 +169,11 @@
     details p { padding: 0 20px 18px; color: var(--text-2); }
 
     footer { margin-top: 110px; padding: 34px 0 44px; border-top: 1px solid var(--line); color: var(--text-3); font-size: 14px; }
-    footer .wrap { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: center; }
-    footer .brand { font-size: 16px; margin-right: auto; color: var(--text-2); }
+    footer .wrap { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: center; justify-content: center; text-align: center; }
+    footer .brand { font-size: 16px; color: var(--text-2); }
+    .kofi-support { background: linear-gradient(135deg, var(--accent-light), var(--accent) 72%); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,.25), 0 8px 26px -14px var(--accent); }
+    .kofi-support:hover { transform: translateY(-1px); box-shadow: inset 0 1px 0 rgba(255,255,255,.25), 0 10px 30px -12px var(--accent); }
+    .kofi-support svg { width: 18px; height: 18px; flex: none; }
     footer a:hover { color: var(--text); }
 
     /* A closer look: big screenshots alternating with their story. */
@@ -436,6 +439,10 @@
   <footer>
     <div class="wrap">
       <span class="brand"><img src="assets/wordmark.svg" alt="Veloly" /></span>
+      <a class="btn btn-sm kofi-support" href="https://ko-fi.com/zyndrax" target="_blank" rel="noopener noreferrer" aria-label="Support Veloly on Ko-fi">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h12v8.2A4.8 4.8 0 0 1 11.2 20H8.8A4.8 4.8 0 0 1 4 15.2V7Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M16 9h1.7a2.8 2.8 0 1 1 0 5.6H16" stroke="currentColor" stroke-width="1.8"/><path d="M10 9.2c-.9-1.1-2.7-.5-2.7.9 0 1.5 2.7 3.2 2.7 3.2s2.7-1.7 2.7-3.2c0-1.4-1.8-2-2.7-.9Z" fill="currentColor"/></svg>
+        <span>Support Veloly</span>
+      </a>
       <a href="docs/">Documentation</a>
       <a href="https://github.com/NooB20-crt/Veloly" target="_blank" rel="noopener">GitHub</a>
       <a href="https://github.com/NooB20-crt/Veloly/releases" target="_blank" rel="noopener">Releases</a>
@@ -532,7 +539,5 @@
     );
     document.querySelectorAll(".reveal").forEach((el) => io.observe(el));
   </script>
-  <script src="https://storage.ko-fi.com/cdn/scripts/overlay-widget.js"></script>
-  <script src="/kofi-widget.js"></script>
 </body>
 </html>
