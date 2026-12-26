@@ -2,13 +2,13 @@
 // composant peut liker un morceau ou l'ajouter à une playlist ; le cœur Rust enregistre et
 // renvoie la collection à jour, qui remplace celle-ci d'un bloc.
 import { createMemo, createSignal } from "solid-js";
-import { api, type Collection, type Playlist, type Track } from "./api";
+import { api, type Collection, type FavoriteAlbum, type FavoriteArtist, type Playlist, type Track } from "./api";
 import { fetchSharedPlaylist } from "./playlist-share";
 import { t } from "./i18n";
 import { offlineMode } from "./offline-mode";
 import { userError } from "./error-message";
 
-const [collection, setRawCollection] = createSignal<Collection>({ liked: [], playlists: [], history: [] });
+const [collection, setRawCollection] = createSignal<Collection>({ liked: [], playlists: [], history: [], favoriteArtists: [], favoriteAlbums: [], viewedPages: [] });
 export { collection };
 
 /**
@@ -30,6 +30,9 @@ function setCollection(c: Collection) {
     liked: c.liked.map(keep),
     playlists: c.playlists.map((p) => ({ ...p, tracks: p.tracks.map(keep) })),
     history: c.history.map((h) => ({ ...h, track: keep(h.track) })),
+    favoriteArtists: c.favoriteArtists ?? [],
+    favoriteAlbums: c.favoriteAlbums ?? [],
+    viewedPages: c.viewedPages ?? [],
   };
   known = next;
   setRawCollection(stable);
@@ -172,6 +175,13 @@ export async function toggleLike(track: Track) {
   const was = isLiked(track);
   if (await apply(api.toggleLike(track))) notify(was ? t.removedFromLiked : t.addedToLiked);
 }
+
+export const isFavoriteArtist = (id: string) => collection().favoriteArtists.some((artist) => artist.id === id);
+export const isFavoriteAlbum = (id: string) => collection().favoriteAlbums.some((album) => album.id === id);
+export const toggleFavoriteArtist = (artist: FavoriteArtist) => apply(api.toggleFavoriteArtist(artist));
+export const toggleFavoriteAlbum = (album: FavoriteAlbum) => apply(api.toggleFavoriteAlbum(album));
+export const recordPageView = (kind: "artist" | "album", id: string, name: string, artist: string | null, artwork: string | null) =>
+  apply(api.recordPageView(kind, id, name, artist, artwork));
 
 /** Crée une playlist (avec ces morceaux, s'il y en a) ; renvoie son identifiant. */
 export async function createPlaylist(name = "", tracks: Track[] = []): Promise<string | null> {

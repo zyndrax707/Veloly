@@ -2,6 +2,20 @@
 
 What's new in Veloly, version by version. The latest is at the top.
 
+## 0.4.67 — 2026-12-26
+
+### New
+
+- Add collection backups, favorite artists and albums, and configurable home sections.
+- Add accessibility controls for text size, contrast and reduced motion.
+- Import local audio on mobile with duplicate detection and clearer import results.
+
+### Fixes
+
+- Improve playback recovery after interrupted streams and rapid track changes; refresh iOS audio-session and media-control state.
+- Enforce Worker request-size limits while streaming request bodies and remove unused account endpoints.
+- Update vulnerable JavaScript build dependencies; keep the documentation build on a patched Vite version.
+
 ## 0.4.7 — 2026-11-27
 
 ### New

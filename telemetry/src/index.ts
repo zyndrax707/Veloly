@@ -50,14 +50,39 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
 }
 
+class RequestBodyTooLarge extends Error {}
+
 async function readJson(request: Request, maxBytes = 2_048): Promise<Record<string, unknown> | null> {
+  const declaredLength = request.headers.get("Content-Length");
+  if (declaredLength !== null && Number(declaredLength) > maxBytes) throw new RequestBodyTooLarge();
+  const reader = request.body?.getReader();
+  if (!reader) return null;
   try {
-    const text = await request.text();
-    if (new TextEncoder().encode(text).length > maxBytes) return null;
-    const value: unknown = JSON.parse(text);
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new RequestBodyTooLarge();
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
-  } catch {
+  } catch (error) {
+    if (error instanceof RequestBodyTooLarge) throw error;
     return null;
+  } finally {
+    reader.releaseLock();
   }
 }
 
@@ -102,9 +127,9 @@ function apiError(code: string, status: number, origin: string | null) {
 async function rateLimit(env: Env, key: string, maxAttempts: number, now: number): Promise<boolean> {
   const rateKey = await hashInstallId(key);
   await env.DB.prepare(
-    "INSERT INTO auth_rate_limits (rate_key, window_started, attempts) VALUES (?, ?, 1) ON CONFLICT(rate_key) DO UPDATE SET attempts = CASE WHEN auth_rate_limits.window_started <= ? THEN 1 ELSE auth_rate_limits.attempts + 1 END, window_started = CASE WHEN auth_rate_limits.window_started <= ? THEN excluded.window_started ELSE auth_rate_limits.window_started END",
+    "INSERT INTO request_rate_limits (rate_key, window_started, attempts) VALUES (?, ?, 1) ON CONFLICT(rate_key) DO UPDATE SET attempts = CASE WHEN request_rate_limits.window_started <= ? THEN 1 ELSE request_rate_limits.attempts + 1 END, window_started = CASE WHEN request_rate_limits.window_started <= ? THEN excluded.window_started ELSE request_rate_limits.window_started END",
   ).bind(rateKey, now, now - RATE_WINDOW_SECONDS, now - RATE_WINDOW_SECONDS).run();
-  const current = await env.DB.prepare("SELECT attempts FROM auth_rate_limits WHERE rate_key = ?")
+  const current = await env.DB.prepare("SELECT attempts FROM request_rate_limits WHERE rate_key = ?")
     .bind(rateKey).first<{ attempts: number }>();
   return (current?.attempts ?? maxAttempts + 1) <= maxAttempts;
 }
@@ -133,7 +158,12 @@ export default {
       const now = Math.floor(Date.now() / 1000);
       const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
       if (!await rateLimit(env, `share:${ip}`, 12, now)) return apiError("rate_limited", 429, origin);
-      const body = await readJson(request, 180_000);
+      let body: Record<string, unknown> | null;
+      try {
+        body = await readJson(request, 180_000);
+      } catch {
+        return apiError("request_too_large", 413, origin);
+      }
       const name = typeof body?.name === "string" ? body.name.trim() : "";
       const inputTracks = body?.tracks;
       if (!name || Array.from(name).length > 120 || !Array.isArray(inputTracks) || inputTracks.length < 1 || inputTracks.length > 300) {
@@ -179,15 +209,14 @@ export default {
     }
 
     if ((request.method === "POST" || request.method === "DELETE") && url.pathname === "/v1/first-launch") {
-      let body: unknown;
+      let body: Record<string, unknown> | null;
       try {
-        body = await request.json();
+        body = await readJson(request, 1_024);
       } catch {
-        return responseJson({ error: "invalid_json" }, 400, origin);
+        return responseJson({ error: "request_too_large" }, 413, origin);
       }
-      const id = typeof body === "object" && body !== null && "installId" in body
-        ? (body as { installId?: unknown }).installId
-        : null;
+      if (!body) return responseJson({ error: "invalid_json" }, 400, origin);
+      const id = body.installId;
       if (typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {
         return responseJson({ error: "invalid_install_id" }, 400, origin);
       }
@@ -204,14 +233,13 @@ export default {
 
     if (request.method === "POST" && url.pathname === "/v1/feedback") {
       if (!env.DISCORD_FEEDBACK_WEBHOOK_URL) return responseJson({ error: "feedback_unavailable" }, 503, origin);
-      let body: unknown;
+      let value: Record<string, unknown> | null;
       try {
-        if (Number(request.headers.get("Content-Length") ?? 0) > 12_000) return responseJson({ error: "message_too_long" }, 413, origin);
-        body = await request.json();
+        value = await readJson(request, 12_000);
       } catch {
-        return responseJson({ error: "invalid_json" }, 400, origin);
+        return responseJson({ error: "message_too_long" }, 413, origin);
       }
-      const value = typeof body === "object" && body !== null ? body as Record<string, unknown> : {};
+      if (!value) return responseJson({ error: "invalid_json" }, 400, origin);
       const category = value.category;
       const message = typeof value.message === "string" ? value.message.trim() : "";
       const version = typeof value.version === "string" && /^[0-9][0-9A-Za-z.+-]{0,30}$/.test(value.version) ? value.version : "unknown";

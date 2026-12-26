@@ -6,6 +6,7 @@ import { IconPlay, IconUser } from "./icons";
 import { openAlbum, openArtist } from "./nav";
 import { Carousel, Empty, TrackCard, TrackList } from "./ui";
 import { t } from "./i18n";
+import { homeLayout, type HomeSectionId } from "./home-layout";
 
 // ---------- Données (gardées en quittant la page : le retour est instantané) ----------
 
@@ -46,7 +47,10 @@ export function DiscoverView(props: {
   snap: Snapshot;
   onPlay: (tracks: Track[], index: number) => void;
   onError: (e: unknown) => void;
-  /** Ce qui précède les recommandations (récap, écoutés récemment). */
+  recentTracks: () => Track[];
+  likedTracks: () => Track[];
+  onHistory: () => void;
+  /** Contenu épinglé avant les sections configurables (récap). */
   children?: JSX.Element;
 }) {
   const isCurrent = (tr: Track) => props.snap.track?.id === tr.id;
@@ -62,6 +66,65 @@ export function DiscoverView(props: {
     </Carousel>
   );
 
+  const categoryMatches = (id: HomeSectionId, s: DiscoverSection) => {
+    if (id === "mix") return s.kind === "mix";
+    if (id === "because") return s.kind === "because";
+    if (id === "albums") return s.kind === "releases" || s.kind === "chartAlbums";
+    if (id === "artists") return s.kind === "artists" || s.kind === "chartArtists";
+    return id === "rediscover" ? s.kind === "rediscover" : id === "charts" && s.kind === "charts";
+  };
+
+  const sectionView = (s: DiscoverSection) => (
+    <Show when={!s.ready || hasContent(s)}>
+      <section class="section" classList={{ pending: !s.ready }}>
+        <Switch>
+          <Match when={s.kind === "mix"}>
+            <h2 class="section-title">
+              {t.dailyMix}
+              <Show when={s.ready}><button class="link-btn section-link mix-play" onClick={() => props.onPlay(s.tracks, 0)}><IconPlay size={14} /> {t.playMix}</button></Show>
+            </h2>
+            <Show when={s.ready}><p class="section-sub">{t.dailyMixSub(s.tracks.length)}</p></Show>
+            <Show when={s.ready} fallback={<Placeholder />}>{tracksRow(s, 20)}</Show>
+          </Match>
+          <Match when={s.kind === "because"}>
+            <h2 class="section-title because-title"><span>{t.becauseYouListen}{" "}<Show when={s.artist} fallback="…">{(a) => <button class="because-artist" onClick={() => openArtist(a())}>{a().name}</button>}</Show></span></h2>
+            <Show when={s.ready} fallback={<Placeholder />}>{tracksRow(s)}</Show>
+          </Match>
+          <Match when={s.kind === "releases" || s.kind === "chartAlbums"}>
+            <h2 class="section-title">{s.kind === "releases" ? t.newReleases : t.chartAlbums}</h2>
+            <Show when={s.ready} fallback={<Placeholder />}><Carousel><For each={s.albums}>{(a, i) => <ReleaseCard release={a} index={i()} dated={s.kind === "releases"} onPlay={props.onPlay} onError={props.onError} />}</For></Carousel></Show>
+          </Match>
+          <Match when={s.kind === "artists" || s.kind === "chartArtists"}>
+            <h2 class="section-title">{s.kind === "artists" ? t.artistsToDiscover : t.chartArtists}</h2>
+            <Show when={s.ready} fallback={<Placeholder round />}><Carousel class="artists-row"><For each={s.artists}>{(a, i) => <SuggestionCard artist={a} index={i()} />}</For></Carousel></Show>
+          </Match>
+          <Match when={s.kind === "rediscover"}><h2 class="section-title">{t.rediscover}</h2><p class="section-sub">{t.rediscoverSub}</p>{tracksRow(s)}</Match>
+          <Match when={s.kind === "charts"}>
+            <Show when={newcomer()} fallback={<><h2 class="section-title">{t.trending}</h2><Show when={s.ready} fallback={<Placeholder />}><ChartList tracks={s.tracks} snap={props.snap} onPlay={props.onPlay} /></Show></>}>
+              <h2 class="section-title">{t.rightNow}</h2><Show when={s.ready} fallback={<Placeholder />}>{tracksRow(s, 12)}<h2 class="section-title chart-full">{t.fullChart}</h2><TrackList tracks={s.tracks} current={props.snap.track?.id} status={props.snap.status} onPlay={(i) => props.onPlay(s.tracks, i)} /></Show>
+            </Show>
+          </Match>
+        </Switch>
+      </section>
+    </Show>
+  );
+
+  const configurableSection = (id: HomeSectionId) => (
+    <Show when={homeLayout().visible.includes(id)}>
+      <Switch>
+        <Match when={id === "recent" && props.recentTracks().length > 0}>
+          <section class="section"><h2 class="section-title">{t.recentlyPlayed}<button class="link-btn section-link" onClick={props.onHistory}>{t.seeAll}</button></h2>
+            <Carousel class="recent"><For each={props.recentTracks().slice(0, 12)}>{(tr, i) => <TrackCard track={tr} index={i()} playing={isCurrent(tr)} onPlay={() => props.onPlay(props.recentTracks(), i())} />}</For></Carousel>
+          </section>
+        </Match>
+        <Match when={id === "liked" && props.likedTracks().length > 0}>
+          <section class="section"><h2 class="section-title">{t.liked}</h2><Carousel class="recent"><For each={props.likedTracks().slice(0, 12)}>{(tr, i) => <TrackCard track={tr} index={i()} playing={isCurrent(tr)} onPlay={() => props.onPlay(props.likedTracks(), i())} />}</For></Carousel></section>
+        </Match>
+        <Match when={id !== "recent" && id !== "liked"}><For each={list().filter((s) => categoryMatches(id, s))}>{sectionView}</For></Match>
+      </Switch>
+    </Show>
+  );
+
   return (
     <>
       {props.children}
@@ -71,94 +134,8 @@ export function DiscoverView(props: {
           <p class="muted">{t.welcomeText}</p>
         </div>
       </Show>
-      <Show when={!failed()} fallback={<Empty text={t.featuredError} />}>
-        <For each={list()}>
-          {(s) => (
-            <Show when={!s.ready || hasContent(s)}>
-              <section class="section" classList={{ pending: !s.ready }}>
-                <Switch>
-                  <Match when={s.kind === "mix"}>
-                    <h2 class="section-title">
-                      {t.dailyMix}
-                      <Show when={s.ready}>
-                        <button class="link-btn section-link mix-play" onClick={() => props.onPlay(s.tracks, 0)}>
-                          <IconPlay size={14} /> {t.playMix}
-                        </button>
-                      </Show>
-                    </h2>
-                    <Show when={s.ready}>
-                      <p class="section-sub">{t.dailyMixSub(s.tracks.length)}</p>
-                    </Show>
-                    <Show when={s.ready} fallback={<Placeholder />}>{tracksRow(s, 20)}</Show>
-                  </Match>
-
-                  <Match when={s.kind === "because"}>
-                    <h2 class="section-title because-title">
-                      <span>
-                        {t.becauseYouListen}{" "}
-                        <Show when={s.artist} fallback="…">
-                          {(a) => (
-                            <button class="because-artist" onClick={() => openArtist(a())}>
-                              {a().name}
-                            </button>
-                          )}
-                        </Show>
-                      </span>
-                    </h2>
-                    <Show when={s.ready} fallback={<Placeholder />}>{tracksRow(s)}</Show>
-                  </Match>
-
-                  <Match when={s.kind === "releases" || s.kind === "chartAlbums"}>
-                    <h2 class="section-title">{s.kind === "releases" ? t.newReleases : t.chartAlbums}</h2>
-                    <Show when={s.ready} fallback={<Placeholder />}>
-                      <Carousel>
-                        <For each={s.albums}>
-                          {(a, i) => <ReleaseCard release={a} index={i()} dated={s.kind === "releases"} onPlay={props.onPlay} onError={props.onError} />}
-                        </For>
-                      </Carousel>
-                    </Show>
-                  </Match>
-
-                  <Match when={s.kind === "artists" || s.kind === "chartArtists"}>
-                    <h2 class="section-title">{s.kind === "artists" ? t.artistsToDiscover : t.chartArtists}</h2>
-                    <Show when={s.ready} fallback={<Placeholder round />}>
-                      <Carousel class="artists-row">
-                        <For each={s.artists}>{(a, i) => <SuggestionCard artist={a} index={i()} />}</For>
-                      </Carousel>
-                    </Show>
-                  </Match>
-
-                  <Match when={s.kind === "rediscover"}>
-                    <h2 class="section-title">{t.rediscover}</h2>
-                    <p class="section-sub">{t.rediscoverSub}</p>
-                    {tracksRow(s)}
-                  </Match>
-
-                  <Match when={s.kind === "charts"}>
-                    <Show
-                      when={newcomer()}
-                      fallback={
-                        <>
-                          <h2 class="section-title">{t.trending}</h2>
-                          <Show when={s.ready} fallback={<Placeholder />}>
-                            <ChartList tracks={s.tracks} snap={props.snap} onPlay={props.onPlay} />
-                          </Show>
-                        </>
-                      }
-                    >
-                      <h2 class="section-title">{t.rightNow}</h2>
-                      <Show when={s.ready} fallback={<Placeholder />}>
-                        {tracksRow(s, 12)}
-                        <h2 class="section-title chart-full">{t.fullChart}</h2>
-                        <TrackList tracks={s.tracks} current={props.snap.track?.id} status={props.snap.status} onPlay={(i) => props.onPlay(s.tracks, i)} />
-                      </Show>
-                    </Show>
-                  </Match>
-                </Switch>
-              </section>
-            </Show>
-          )}
-        </For>
+      <Show when={!failed() || props.recentTracks().length > 0 || props.likedTracks().length > 0} fallback={<Empty text={t.featuredError} />}>
+        <For each={homeLayout().order}>{(id) => configurableSection(id)}</For>
       </Show>
     </>
   );

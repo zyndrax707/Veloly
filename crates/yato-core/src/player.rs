@@ -304,6 +304,8 @@ pub struct Controller {
     state: Mutex<State>,
     /// Incrémenté à chaque chargement : un chargement lent ne peut pas écraser un plus récent.
     generation: AtomicU64,
+    /// Un seul chargement peut modifier les deux lecteurs à la fois.
+    load_lock: tokio::sync::Mutex<()>,
     /// Incrémenté pour arrêter le fondu enchaîné en cours.
     fade_generation: AtomicU64,
     /// Égaliseur, réverbération et mesure du son (pour le visualiseur).
@@ -347,6 +349,7 @@ impl Controller {
                 upcoming_override: None,
             }),
             generation: AtomicU64::new(0),
+            load_lock: tokio::sync::Mutex::new(()),
             fade_generation: AtomicU64::new(0),
             fx: Arc::new(Fx::default()),
             clocks: Default::default(),
@@ -563,8 +566,14 @@ impl Controller {
 
     /// Charge le morceau `target` et le lance à `start` secondes (au début si `None`).
     async fn load_from(&self, target: Target, start: Option<f64>) -> Result<()> {
-        self.cancel_fade();
+        // Réserver la génération avant d'attendre le verrou : si un deuxième morceau est
+        // demandé, le chargement précédent devient obsolète et ne pourra plus arrêter le nouveau.
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let _load = self.load_lock.lock().await;
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return Ok(());
+        }
+        self.cancel_fade();
         let track = {
             let mut st = self.state.lock();
             let Some(track) = st.track_of(target) else {
@@ -703,7 +712,31 @@ impl Controller {
                 self.player().pause();
                 self.state.lock().status = Status::Paused;
             }
-            Status::Paused => {
+            Status::Paused | Status::Idle | Status::Error => self.play().await?,
+            Status::Loading => {}
+        }
+        Ok(())
+    }
+
+    /// Force la lecture (commande système « Play »). À distinguer de [`Self::toggle`] : iOS
+    /// peut interrompre l'audio sans mettre à jour l'état interne du lecteur.
+    pub async fn play(&self) -> Result<()> {
+        let status = self.state.lock().status;
+        match status {
+            Status::Playing if self.player().empty() => {
+                let (target, resume) = {
+                    let mut st = self.state.lock();
+                    let position = self.position(&st).max(0.0);
+                    st.status = Status::Error;
+                    st.resume_at = Some(position);
+                    st.error = Some("La lecture a été interrompue. Appuie sur Lecture pour reprendre.".into());
+                    (st.current_track().map(|_| Target::Current), Some(position))
+                };
+                if let Some(target) = target {
+                    self.load_from(target, resume).await?;
+                }
+            }
+            Status::Playing | Status::Paused => {
                 self.player().play();
                 self.state.lock().status = Status::Playing;
             }
@@ -819,8 +852,17 @@ impl Controller {
             if st.status != Status::Playing || st.fading {
                 None
             } else if self.player().empty() {
-                st.status = Status::Idle;
-                Some(Action::Ended)
+                let position = self.position(&st);
+                let cut_short = st.duration.is_some_and(|duration| position + 8.0 < duration);
+                if cut_short {
+                    st.status = Status::Error;
+                    st.resume_at = Some(position.max(0.0));
+                    st.error = Some("La lecture a été interrompue. Appuie sur Lecture pour reprendre.".into());
+                    None
+                } else {
+                    st.status = Status::Idle;
+                    Some(Action::Ended)
+                }
             } else if st.crossfade > 0.0 && st.repeat != Repeat::One {
                 let remaining = st.duration.map(|d| d - self.position(&st));
                 let long_enough = st.duration.is_some_and(|d| d > st.crossfade * 3.0);

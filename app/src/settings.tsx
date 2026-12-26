@@ -1,8 +1,9 @@
 // Page Réglages, et fenêtre d'import de playlist.
 import { getVersion } from "@tauri-apps/api/app";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
-import { api, DEFAULT_CUSTOMIZATION, FLAT_FX, type Customization, type Settings } from "./api";
+import { api, DEFAULT_CUSTOMIZATION, FLAT_FX, type Settings } from "./api";
 import { applyCustomization } from "./customization";
 import { EqPanel } from "./eq";
 import { fx, setFx } from "./fx-store";
@@ -19,6 +20,7 @@ import { isAndroid, isIOS } from "./mobile";
 import { ThemesPanel } from "./theme-ui";
 import { clearCustomCss, customCss, setCustomCss } from "./themes";
 import { setDiscordPresenceEnabled } from "./discord-presence";
+import { AccessibilitySettingsPanel, HomeLayoutSettings } from "./settings-extras";
 
 /** Une ligne de réglage : intitulé, explication, et la commande à droite. */
 function Row(props: { title: string; hint?: string; children?: JSX.Element }) {
@@ -60,6 +62,7 @@ export function SettingsView(props: { onImport: () => void; onLibrary: () => voi
   const [glowEnabled, setGlowEnabled] = createSignal(readGlowPreference());
   const [feedbackOpen, setFeedbackOpen] = createSignal(false);
   const [listeningShortcut, setListeningShortcut] = createSignal<ShortcutAction | null>(null);
+  const [draftPrimary, setDraftPrimary] = createSignal<string | null>(null);
   let shortcutCapture: ((e: KeyboardEvent) => void) | undefined;
 
   onMount(async () => {
@@ -94,13 +97,29 @@ export function SettingsView(props: { onImport: () => void; onLibrary: () => voi
     }
   };
 
-  const updateCustomization = (patch: Partial<Customization>) => {
+  const previewPrimary = (primaryColor: string) => {
     const cur = settings();
     if (!cur) return;
-    void change({ customization: { ...DEFAULT_CUSTOMIZATION, ...cur.customization, ...patch } });
+    setDraftPrimary(primaryColor);
+    applyCustomization({ ...DEFAULT_CUSTOMIZATION, ...cur.customization, primaryColor }, false);
+  };
+
+  const cancelPrimaryPreview = () => {
+    const cur = settings();
+    if (cur) applyCustomization(cur.customization);
+    setDraftPrimary(null);
+  };
+
+  const applyPrimaryPreview = async () => {
+    const primaryColor = draftPrimary();
+    const cur = settings();
+    if (!primaryColor || !cur) return;
+    setDraftPrimary(null);
+    await change({ customization: { ...DEFAULT_CUSTOMIZATION, ...cur.customization, primaryColor } });
   };
 
   const crossfadeLabel = (s: number) => (s === 0 ? t.off : `${s} s`);
+  const supportVeloly = () => openUrl("https://ko-fi.com/W0S12CUS0Q").catch((e) => notify(userError(e), "error"));
 
   const changeGlow = (enabled: boolean) => {
     setGlowEnabled(enabled);
@@ -113,6 +132,29 @@ export function SettingsView(props: { onImport: () => void; onLibrary: () => voi
   };
 
   const exportBackup = async () => {
+    if (isAndroid || isIOS) {
+      try {
+        const file = new File([await api.exportCollectionData()], "veloly-backup.json", { type: "application/json" });
+        if (navigator.share && navigator.canShare?.({ files: [file] })) {
+          await navigator.share({ files: [file], title: t.collectionBackup });
+          notify(t.backupExported);
+          return;
+        }
+        const url = URL.createObjectURL(file);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = file.name;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        notify(t.backupExported);
+      } catch (e) {
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        notify(userError(e), "error");
+      }
+      return;
+    }
     const path = await save({
       defaultPath: "veloly-backup.json",
       filters: [{ name: "Veloly backup", extensions: ["json"] }],
@@ -171,6 +213,10 @@ export function SettingsView(props: { onImport: () => void; onLibrary: () => voi
 
   onCleanup(() => {
     if (shortcutCapture) window.removeEventListener("keydown", shortcutCapture, true);
+    if (draftPrimary()) {
+      const cur = settings();
+      if (cur) applyCustomization(cur.customization);
+    }
   });
 
   return (
@@ -216,20 +262,31 @@ export function SettingsView(props: { onImport: () => void; onLibrary: () => voi
               <Row title={t.primaryColor} hint={t.primaryColorHint}>
                 <div class="color-options" role="radiogroup" aria-label={t.primaryColor}>
                   <For each={["#304ffe", "#8738e8", "#e91e63", "#ff781f", "#149b55", "#08a9d8", "#9e9e9e"]}>
-                    {(color) => (
-                      <button type="button" class="color-swatch" classList={{ selected: (s().customization?.primaryColor ?? DEFAULT_CUSTOMIZATION.primaryColor).toLowerCase() === color }}
-                        style={{ "--swatch": color }} role="radio" aria-checked={(s().customization?.primaryColor ?? DEFAULT_CUSTOMIZATION.primaryColor).toLowerCase() === color}
-                        aria-label={`${t.colorChoice} ${color}`} onClick={() => updateCustomization({ primaryColor: color })} />
-                    )}
+                    {(color) => {
+                      const selected = () => (draftPrimary() ?? s().customization?.primaryColor ?? DEFAULT_CUSTOMIZATION.primaryColor).toLowerCase() === color;
+                      return <button type="button" class="color-swatch" classList={{ selected: selected() }}
+                        style={{ "--swatch": color }} role="radio" aria-checked={selected()}
+                        aria-label={`${t.colorChoice} ${color}`} onClick={() => previewPrimary(color)} />;
+                    }}
                   </For>
-                  <label class="color-wheel" classList={{ selected: !["#304ffe", "#8738e8", "#e91e63", "#ff781f", "#149b55", "#08a9d8", "#9e9e9e"].includes((s().customization?.primaryColor ?? DEFAULT_CUSTOMIZATION.primaryColor).toLowerCase()) }} title={t.customColor}>
-                    <input class="color-wheel-input" type="color" value={s().customization?.primaryColor ?? DEFAULT_CUSTOMIZATION.primaryColor} aria-label={t.customColor}
-                      onInput={(e) => { const customization = { ...DEFAULT_CUSTOMIZATION, ...s().customization, primaryColor: e.currentTarget.value }; setSettings({ ...s(), customization }); applyCustomization(customization); }}
-                      onChange={(e) => updateCustomization({ primaryColor: e.currentTarget.value })} />
+                  <label class="color-wheel" classList={{ selected: !["#304ffe", "#8738e8", "#e91e63", "#ff781f", "#149b55", "#08a9d8", "#9e9e9e"].includes((draftPrimary() ?? s().customization?.primaryColor ?? DEFAULT_CUSTOMIZATION.primaryColor).toLowerCase()) }} title={t.customColor}>
+                    <input class="color-wheel-input" type="color" value={draftPrimary() ?? s().customization?.primaryColor ?? DEFAULT_CUSTOMIZATION.primaryColor} aria-label={t.customColor}
+                      onInput={(e) => previewPrimary(e.currentTarget.value)} />
                   </label>
-                  <button class="ghost custom-color-reset" onClick={() => updateCustomization(DEFAULT_CUSTOMIZATION)}>{t.resetColors}</button>
+                  <button class="ghost custom-color-reset" onClick={() => previewPrimary(DEFAULT_CUSTOMIZATION.primaryColor)}>{t.resetColors}</button>
                 </div>
               </Row>
+              <Show when={draftPrimary()}>
+                {(color) => <div class="appearance-preview-panel">
+                  <div class="appearance-preview-copy"><strong>{t.previewAccent}</strong><span>{t.appearancePreviewHint}</span></div>
+                  <div class="appearance-player-preview" style={{ "--preview-accent": color() }}>
+                    <div class="appearance-preview-art" />
+                    <div class="appearance-preview-track"><strong>Veloly</strong><span>Music, your way</span><div class="appearance-preview-progress"><i /></div></div>
+                    <div class="appearance-preview-play" aria-hidden="true">▶</div>
+                  </div>
+                  <div class="actions"><button class="ghost" onClick={cancelPrimaryPreview}>{t.cancel}</button><button class="primary" onClick={applyPrimaryPreview}>{t.applyChanges}</button></div>
+                </div>}
+              </Show>
               <Row title={t.glowEffects} hint={t.glowEffectsHint}>
                 <Toggle on={glowEnabled()} label={t.glowEffects} onChange={changeGlow} />
               </Row>
@@ -254,6 +311,17 @@ export function SettingsView(props: { onImport: () => void; onLibrary: () => voi
                   aria-label={t.customCss}
                 />
               </div>
+            </section>
+
+            <section class="settings-group">
+              <h2 class="section-title">{t.accessibility}</h2>
+              <AccessibilitySettingsPanel />
+            </section>
+
+            <section class="settings-group">
+              <h2 class="section-title">{t.homeLayout}</h2>
+              <p class="setting-hint home-layout-hint">{t.homeLayoutHint}</p>
+              <HomeLayoutSettings />
             </section>
 
             <Show when={launchTelemetryAvailable()}>
@@ -358,6 +426,11 @@ export function SettingsView(props: { onImport: () => void; onLibrary: () => voi
 
             <section class="settings-group">
               <h2 class="section-title">Veloly</h2>
+              <Row title={t.supportVeloly} hint={t.supportVelolyHint}>
+                <button class="kofi-support-button" onClick={supportVeloly}>
+                  <span aria-hidden="true">☕</span> {t.donateOnKofi}
+                </button>
+              </Row>
               <Row title={t.version(version() || "-")}>
                 <UpdateSettings />
               </Row>

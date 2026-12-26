@@ -1,8 +1,8 @@
 // Fiche d'un album : pochette, artistes, année, morceaux.
 import { Show } from "solid-js";
 import { type AlbumPage, type Snapshot, type Track } from "./api";
-import { IconBack, IconMore, IconNote, IconPlay } from "./icons";
-import { openTrackMenu } from "./collection";
+import { IconBack, IconHeart, IconMore, IconNote, IconPlay } from "./icons";
+import { collection, openTrackMenu, toggleFavoriteAlbum } from "./collection";
 import { ArtistLinks, Empty, Loader, TrackList } from "./ui";
 import { t } from "./i18n";
 
@@ -60,6 +60,14 @@ export function AlbumView(props: {
                     <ArtistLinks artists={p().artists} />
                   </div>
                   <p class="muted">{meta()}</p>
+                  <button class="icon-btn" title={collection().favoriteAlbums.some((a) => a.id === p().id) ? t.removeFavorite : t.addFavorite}
+                    aria-label={collection().favoriteAlbums.some((a) => a.id === p().id) ? t.removeFavorite : t.addFavorite}
+                    onClick={() => toggleFavoriteAlbum({
+                      id: p().id, title: p().title, cover: p().cover,
+                      artist: p().artists.map((a) => a.name).join(", ") || null, year: p().year, kind: p().kind,
+                    })}>
+                    <IconHeart filled={collection().favoriteAlbums.some((a) => a.id === p().id)} />
+                  </button>
                   <Show when={count() > 0}>
                     <div class="actions hero-play">
                       <button class="primary" onClick={() => props.onPlay(p().tracks, 0)}>

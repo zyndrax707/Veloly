@@ -378,10 +378,11 @@ impl Download {
         self.shared.state.lock().total
     }
 
-    /// Échec sans aucune donnée reçue.
+    /// Échec, même si une partie du fichier a déjà été reçue. Le prochain essai doit
+    /// repartir d'un téléchargement neuf au lieu de réutiliser un flux tronqué.
     pub fn failed(&self) -> bool {
         let st = self.shared.state.lock();
-        st.done && st.error.is_some() && st.parts.0.is_empty()
+        st.done && st.error.is_some()
     }
 
     /// Attend d'avoir assez de données pour démarrer, puis renvoie un lecteur.
@@ -543,25 +544,54 @@ impl Fetcher {
 
     /// Télécharge `start..end` dans le tampon. `pos` : position atteinte.
     async fn fetch(&self, start: u64, end: u64, pos: &AtomicU64) -> std::result::Result<(), String> {
-        let mut resp = range_request(&self.client, &self.url, self.ua.as_deref(), start, end)
-            .await
-            .map_err(|e| e.to_string())?;
-        if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-            // `Range` ignoré : tout le fichier arrive, depuis le début.
-            self.no_range.store(true, Ordering::Relaxed);
-            pos.store(0, Ordering::Relaxed);
-        }
-        while let Some(bytes) = resp.chunk().await.map_err(|e| e.to_string())? {
-            if self.shared.cancelled() || self.shared.complete() {
-                return Ok(());
+        let mut request_start = start;
+        let mut last_error = String::from("flux interrompu");
+        for attempt in 0..3 {
+            let mut resp = match range_request(&self.client, &self.url, self.ua.as_deref(), request_start, end).await {
+                Ok(resp) => resp,
+                Err(error) => {
+                    last_error = error.to_string();
+                    if attempt < 2 {
+                        tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await;
+                        continue;
+                    }
+                    break;
+                }
+            };
+            let ranged = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+            if !ranged {
+                // Certains serveurs ignorent Range : ils renvoient le fichier entier depuis 0.
+                self.no_range.store(true, Ordering::Relaxed);
+                pos.store(0, Ordering::Relaxed);
             }
-            if self.first.swap(false, Ordering::Relaxed) {
-                crate::timing::step("flux direct : premiers octets (depuis le début du téléchargement)", self.shared.born);
+            loop {
+                match resp.chunk().await {
+                    Ok(Some(bytes)) => {
+                        if self.shared.cancelled() || self.shared.complete() {
+                            return Ok(());
+                        }
+                        if self.first.swap(false, Ordering::Relaxed) {
+                            crate::timing::step("flux direct : premiers octets (depuis le début du téléchargement)", self.shared.born);
+                        }
+                        let at = pos.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                        self.shared.push_at(at, &bytes);
+                    }
+                    Ok(None) => return Ok(()),
+                    Err(error) => {
+                        last_error = error.to_string();
+                        if !ranged || attempt >= 2 {
+                            return Err(last_error);
+                        }
+                        request_start = pos.load(Ordering::Relaxed);
+                        break;
+                    }
+                }
             }
-            let at = pos.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-            self.shared.push_at(at, &bytes);
+            if attempt < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await;
+            }
         }
-        Ok(())
+        Err(last_error)
     }
 }
 

@@ -18,7 +18,7 @@ use std::{
 };
 
 use yato_core::{
-    ArtistRef, Collection, CollectionData, Controller, Error, ListenLog, ListenTracker, Period, RecentSearches, Repeat, Session,
+    ArtistRef, Collection, CollectionData, FavoriteAlbum, FavoriteArtist, Controller, Error, ListenLog, ListenTracker, Period, RecentSearches, Repeat, Session,
     Location, Snapshot, SourceInfo, SourceRegistry, Stats, Track,
     discover::{self, Discover, Section},
     lyrics::{Lyrics, LyricsClient},
@@ -31,6 +31,7 @@ use yato_core::{
 };
 use percent_encoding::percent_decode_str;
 use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
 use settings::Settings;
 use tauri::{Emitter, Manager, RunEvent, State, http};
 use tauri_plugin_fs::FsExt;
@@ -61,6 +62,27 @@ struct AppState {
     settings_path: PathBuf,
     /// Écoute en cours, gardée pour le prochain lancement.
     session_path: PathBuf,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioImportReport {
+    imported: usize,
+    duplicates: usize,
+    failed: usize,
+}
+
+fn local_audio_fingerprint(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut digest = Sha256::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        match std::io::Read::read(&mut file, &mut chunk)? {
+            0 => break,
+            n => digest.update(&chunk[..n]),
+        }
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 impl AppState {
@@ -119,9 +141,10 @@ async fn library_health(state: State<'_, AppState>) -> Res<LibraryHealth> {
 }
 
 /// Lance une opération de scan hors du thread de l'interface, puis sauvegarde le cache.
-async fn with_library<F>(state: &AppState, f: F) -> Res<usize>
+async fn with_library<T, F>(state: &AppState, f: F) -> Res<T>
 where
-    F: FnOnce(&LocalLibrary) -> usize + Send + 'static,
+    T: Send + 'static,
+    F: FnOnce(&LocalLibrary) -> T + Send + 'static,
 {
     let lib = state.library.clone();
     let cache = state.cache_path.clone();
@@ -142,12 +165,12 @@ async fn add_folder(state: State<'_, AppState>, path: PathBuf) -> Res<usize> {
 /// Copie les fichiers choisis dans le sélecteur mobile dans l'espace privé de Veloly, puis les
 /// ajoute à la bibliothèque. Le plugin fs sait lire les `content://` Android et les URL iOS.
 #[tauri::command]
-async fn import_audio_files(app: tauri::AppHandle, state: State<'_, AppState>, paths: Vec<String>) -> Res<usize> {
+async fn import_audio_files(app: tauri::AppHandle, state: State<'_, AppState>, paths: Vec<String>) -> Res<AudioImportReport> {
     if paths.len() > 250 {
         return Err(Error::Other("Choose at most 250 audio files at a time".into()));
     }
     if paths.is_empty() {
-        return Ok(0);
+        return Ok(AudioImportReport { imported: 0, duplicates: 0, failed: 0 });
     }
 
     let imported_dir = app.path().app_data_dir()
@@ -159,18 +182,38 @@ async fn import_audio_files(app: tauri::AppHandle, state: State<'_, AppState>, p
     let fs_app = app.clone();
     let target_dir = imported_dir.clone();
     let copied = tauri::async_runtime::spawn_blocking(move || {
-        let mut copied = 0usize;
+        let mut report = AudioImportReport { imported: 0, duplicates: 0, failed: 0 };
+        // Re-hash legacy timestamp-named imports once, so duplicate checks keep working after
+        // upgrading from builds that did not use content-addressed filenames.
+        let mut known_fingerprints = HashSet::new();
+        if let Ok(entries) = std::fs::read_dir(&target_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("veloly-audio") {
+                    continue;
+                }
+                let named_fingerprint = path.file_stem().and_then(|name| name.to_str())
+                    .and_then(|name| name.strip_prefix("audio-"))
+                    .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                    .map(str::to_ascii_lowercase);
+                if let Some(fingerprint) = named_fingerprint.or_else(|| local_audio_fingerprint(&path).ok()) {
+                    known_fingerprints.insert(fingerprint);
+                }
+            }
+        }
         for (index, source) in paths.into_iter().enumerate() {
             // Accept only file locations returned by the native picker, never arbitrary URL schemes.
             if source.contains("://")
                 && !(source.starts_with("content://") || source.starts_with("file://"))
             {
+                report.failed += 1;
                 continue;
             }
             let source_path = match tauri_plugin_fs::FilePath::from_str(&source) {
                 Ok(path) => path,
                 Err(error) => {
                     eprintln!("bibliothèque : chemin mobile ignoré : {error}");
+                    report.failed += 1;
                     continue;
                 }
             };
@@ -178,34 +221,73 @@ async fn import_audio_files(app: tauri::AppHandle, state: State<'_, AppState>, p
                 Ok(file) => file,
                 Err(error) => {
                     eprintln!("bibliothèque : fichier mobile ignoré : {error}");
+                    report.failed += 1;
                     continue;
                 }
             };
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_nanos());
-            let destination = target_dir.join(format!("audio-{stamp}-{index}.veloly-audio"));
-            let mut output = match std::fs::File::create(&destination) {
+            let temporary = target_dir.join(format!(".import-{stamp}-{index}.tmp"));
+            let mut output = match std::fs::File::create(&temporary) {
                 Ok(file) => file,
-                Err(error) => return Err(Error::Other(error.to_string())),
+                Err(error) => {
+                    eprintln!("bibliothèque : fichier temporaire mobile impossible : {error}");
+                    report.failed += 1;
+                    continue;
+                }
             };
             match std::io::copy(&mut input, &mut output) {
-                Ok(bytes) if bytes > 0 => copied += 1,
-                Ok(_) => { let _ = std::fs::remove_file(destination); }
+                Ok(bytes) if bytes > 0 => {}
+                Ok(_) => {
+                    let _ = std::fs::remove_file(temporary);
+                    report.failed += 1;
+                    continue;
+                }
                 Err(error) => {
-                    let _ = std::fs::remove_file(destination);
+                    let _ = std::fs::remove_file(temporary);
                     eprintln!("bibliothèque : copie mobile ignorée : {error}");
+                    report.failed += 1;
+                    continue;
                 }
             }
-            let _ = output.flush();
+            if let Err(error) = output.flush() {
+                let _ = std::fs::remove_file(temporary);
+                eprintln!("bibliothèque : écriture mobile ignorée : {error}");
+                report.failed += 1;
+                continue;
+            }
+            drop(output);
+
+            let fingerprint = match local_audio_fingerprint(&temporary) {
+                Ok(fingerprint) => fingerprint,
+                Err(error) => {
+                    let _ = std::fs::remove_file(&temporary);
+                    eprintln!("bibliothèque : vérification du fichier ignorée : {error}");
+                    report.failed += 1;
+                    continue;
+                }
+            };
+            let destination = target_dir.join(format!("audio-{fingerprint}.veloly-audio"));
+            if known_fingerprints.contains(&fingerprint) || destination.exists() {
+                let _ = std::fs::remove_file(&temporary);
+                report.duplicates += 1;
+            } else if let Err(error) = std::fs::rename(&temporary, &destination) {
+                let _ = std::fs::remove_file(&temporary);
+                eprintln!("bibliothèque : installation du fichier ignorée : {error}");
+                report.failed += 1;
+            } else {
+                known_fingerprints.insert(fingerprint);
+                report.imported += 1;
+            }
         }
-        Ok::<usize, Error>(copied)
+        Ok::<AudioImportReport, Error>(report)
     }).await.map_err(|e| Error::Other(e.to_string()))??;
 
-    if copied == 0 {
-        return Err(Error::Other("No selected audio files could be imported".into()));
-    }
-    with_library(&state, move |lib| lib.add_folder(imported_dir)).await
+    with_library(&state, move |lib| {
+        lib.add_folder(imported_dir);
+        copied
+    }).await
 }
 
 #[tauri::command]
@@ -233,6 +315,11 @@ fn export_collection(state: State<'_, AppState>, path: PathBuf) -> Res<()> {
 }
 
 #[tauri::command]
+fn export_collection_data(state: State<'_, AppState>) -> Res<String> {
+    serde_json::to_string_pretty(&state.collection.get()).map_err(|e| Error::Other(e.to_string()))
+}
+
+#[tauri::command]
 fn import_collection(state: State<'_, AppState>, path: PathBuf) -> Res<CollectionData> {
     const MAX_BACKUP_BYTES: u64 = 100 * 1024 * 1024;
     let metadata = std::fs::metadata(&path).map_err(|e| Error::Other(e.to_string()))?;
@@ -257,6 +344,21 @@ fn import_collection_data(state: State<'_, AppState>, data: String) -> Res<Colle
 #[tauri::command]
 fn toggle_like(state: State<'_, AppState>, track: Track) -> Res<CollectionData> {
     state.collection.toggle_like(track)
+}
+
+#[tauri::command]
+fn toggle_favorite_artist(state: State<'_, AppState>, artist: FavoriteArtist) -> Res<CollectionData> {
+    state.collection.toggle_favorite_artist(artist)
+}
+
+#[tauri::command]
+fn toggle_favorite_album(state: State<'_, AppState>, album: FavoriteAlbum) -> Res<CollectionData> {
+    state.collection.toggle_favorite_album(album)
+}
+
+#[tauri::command]
+fn record_page_view(state: State<'_, AppState>, kind: String, id: String, name: String, artist: Option<String>, artwork: Option<String>) -> Res<CollectionData> {
+    state.collection.record_page_view(kind, id, name, artist, artwork)
 }
 
 #[tauri::command]
@@ -546,6 +648,8 @@ async fn featured(state: State<'_, AppState>, source: String) -> Res<Vec<Track>>
 
 #[tauri::command]
 async fn play_queue(state: State<'_, AppState>, tracks: Vec<Track>, index: usize) -> Res<Snapshot> {
+    #[cfg(target_os = "ios")]
+    ios_audio_session();
     let (tracks, index) = if state.settings.lock().offline_only {
         let wanted = tracks.get(index).map(|t| t.id.clone());
         let tracks: Vec<_> = tracks.into_iter().filter(is_offline_track).collect();
@@ -563,12 +667,16 @@ async fn play_queue(state: State<'_, AppState>, tracks: Vec<Track>, index: usize
 
 #[tauri::command]
 async fn play_index(state: State<'_, AppState>, index: usize) -> Res<Snapshot> {
+    #[cfg(target_os = "ios")]
+    ios_audio_session();
     state.controller.play_index(index).await?;
     Ok(state.controller.snapshot())
 }
 
 #[tauri::command]
 async fn toggle(state: State<'_, AppState>) -> Res<Snapshot> {
+    #[cfg(target_os = "ios")]
+    ios_audio_session();
     state.controller.toggle().await?;
     Ok(state.controller.snapshot())
 }
@@ -581,12 +689,16 @@ fn stop(state: State<'_, AppState>) -> Snapshot {
 
 #[tauri::command]
 async fn next(state: State<'_, AppState>) -> Res<Snapshot> {
+    #[cfg(target_os = "ios")]
+    ios_audio_session();
     state.controller.next().await?;
     Ok(state.controller.snapshot())
 }
 
 #[tauri::command]
 async fn previous(state: State<'_, AppState>) -> Res<Snapshot> {
+    #[cfg(target_os = "ios")]
+    ios_audio_session();
     state.controller.previous().await?;
     Ok(state.controller.snapshot())
 }
@@ -779,7 +891,7 @@ fn cover_response(uri_path: &str) -> http::Response<Vec<u8>> {
 unsafe extern "C" {}
 
 #[cfg(target_os = "ios")]
-fn ios_audio_session() {
+pub(crate) fn ios_audio_session() {
     use objc2::{
         msg_send,
         runtime::{AnyClass, AnyObject, Bool},
@@ -1038,9 +1150,13 @@ pub fn run() {
             queue,
             collection,
             export_collection,
+            export_collection_data,
             import_collection,
             import_collection_data,
             toggle_like,
+            toggle_favorite_artist,
+            toggle_favorite_album,
+            record_page_view,
             create_playlist,
             rename_playlist,
             set_playlist_cover,

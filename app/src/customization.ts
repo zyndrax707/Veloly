@@ -16,7 +16,7 @@ function readableForeground(hex: string): string {
 }
 
 /** Applique et mémorise uniquement la palette sélectionnée par l'utilisateur. */
-export function applyCustomization(value?: Partial<Customization> | null) {
+export function applyCustomization(value?: Partial<Customization> | null, persistCache = true) {
   const customization = { ...DEFAULT_CUSTOMIZATION, ...value };
   if (!/^#[0-9a-f]{6}$/i.test(customization.primaryColor)) customization.primaryColor = DEFAULT_CUSTOMIZATION.primaryColor;
   const primary = customization.primaryColor.toLowerCase();
@@ -31,10 +31,12 @@ export function applyCustomization(value?: Partial<Customization> | null) {
   root.setProperty("--accent", "var(--violet-light)");
   setBrandColors(primary, secondary);
   // Apply the last known palette before the native settings request finishes on next launch.
-  try {
-    localStorage.setItem(CUSTOMIZATION_CACHE_KEY, JSON.stringify({ primaryColor: primary, secondaryColor: secondary }));
-  } catch {
-    // The native settings file remains the source of truth if WebView storage is unavailable.
+  if (persistCache) {
+    try {
+      localStorage.setItem(CUSTOMIZATION_CACHE_KEY, JSON.stringify({ primaryColor: primary, secondaryColor: secondary }));
+    } catch {
+      // The native settings file remains the source of truth if WebView storage is unavailable.
+    }
   }
 }
 

@@ -131,6 +131,12 @@ export interface Snapshot {
   upcoming: Track[];
 }
 
+export interface AudioImportReport {
+  imported: number;
+  duplicates: number;
+  failed: number;
+}
+
 /** Morceau de la file d'attente : `key` le désigne même si la file bouge. */
 export interface QueueItem {
   key: number;
@@ -192,11 +198,38 @@ export interface Played {
   at: number;
 }
 
+export interface FavoriteArtist {
+  id: string;
+  name: string;
+  picture: string | null;
+}
+
+export interface FavoriteAlbum {
+  id: string;
+  title: string;
+  cover: string | null;
+  artist: string | null;
+  year: string | null;
+  kind: string;
+}
+
+export interface ViewedPage {
+  kind: "artist" | "album";
+  id: string;
+  name: string;
+  artist: string | null;
+  artwork: string | null;
+  at: number;
+}
+
 /** Titres likés et historique (le plus récent en premier), playlists. */
 export interface Collection {
   liked: Track[];
   playlists: Playlist[];
   history: Played[];
+  favoriteArtists: FavoriteArtist[];
+  favoriteAlbums: FavoriteAlbum[];
+  viewedPages: ViewedPage[];
 }
 
 /** Résultat d'un import de playlist. */
@@ -352,7 +385,7 @@ export const api = {
   libraryFolders: () => invoke<string[]>("library_folders"),
   libraryHealth: () => invoke<LibraryHealth>("library_health"),
   addFolder: (path: string) => invoke<number>("add_folder", { path }),
-  importAudioFiles: (paths: string[]) => invoke<number>("import_audio_files", { paths }),
+  importAudioFiles: (paths: string[]) => invoke<AudioImportReport>("import_audio_files", { paths }),
   removeFolder: (path: string) => invoke<number>("remove_folder", { path }),
   rescan: () => invoke<number>("rescan"),
   search: (query: string, source?: string) => invoke<Track[]>("search", { query, source: source ?? null }),
@@ -388,9 +421,14 @@ export const api = {
   queue: () => invoke<Track[]>("queue"),
   collection: () => invoke<Collection>("collection"),
   exportCollection: (path: string) => invoke<void>("export_collection", { path }),
+  exportCollectionData: () => invoke<string>("export_collection_data"),
   importCollection: (path: string) => invoke<Collection>("import_collection", { path }),
   importCollectionData: (data: string) => invoke<Collection>("import_collection_data", { data }),
   toggleLike: (track: Track) => invoke<Collection>("toggle_like", { track }),
+  toggleFavoriteArtist: (artist: FavoriteArtist) => invoke<Collection>("toggle_favorite_artist", { artist }),
+  toggleFavoriteAlbum: (album: FavoriteAlbum) => invoke<Collection>("toggle_favorite_album", { album }),
+  recordPageView: (kind: "artist" | "album", id: string, name: string, artist: string | null, artwork: string | null) =>
+    invoke<Collection>("record_page_view", { kind, id, name, artist, artwork }),
   createPlaylist: (name: string, tracks?: Track[]) => invoke<Collection>("create_playlist", { name, tracks: tracks ?? null }),
   renamePlaylist: (id: string, name: string) => invoke<Collection>("rename_playlist", { id, name }),
   setPlaylistCover: (id: string, cover: string | null) => invoke<Collection>("set_playlist_cover", { id, cover }),

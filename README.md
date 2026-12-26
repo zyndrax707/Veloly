@@ -13,6 +13,10 @@
 </p>
 
 <p align="center">
+  <a href="https://ko-fi.com/W0S12CUS0Q"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Veloly on Ko-fi" /></a>
+</p>
+
+<p align="center">
   <img src="site/assets/shot-discover.jpg" width="860" alt="Veloly Discover page" />
 </p>
 

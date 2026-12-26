@@ -15,6 +15,7 @@ const CUSTOM_CSS_KEY = "veloly.custom-css.v1";
 const styleObjectUrls = new Map<string, string>();
 
 type StoredThemes = { themes: Theme[]; active: string | null };
+const [themePreview, setThemePreview] = createSignal<{ active: boolean; id: string | null }>({ active: false, id: null });
 
 function readThemes(): StoredThemes {
   try {
@@ -99,7 +100,8 @@ function setGeneratedStylesheet(id: string, css: string) {
 }
 
 function applyThemeStyles() {
-  const selected = stored().themes.find((theme) => theme.id === stored().active) ?? null;
+  const active = themePreview().active ? themePreview().id : stored().active;
+  const selected = stored().themes.find((theme) => theme.id === active) ?? null;
   // Blob-backed link stylesheets avoid WebView quirks with dynamically edited inline <style> tags.
   setGeneratedStylesheet("veloly-theme-css", selected ? compatibleCss(selected.css) : "");
   setGeneratedStylesheet("veloly-user-css", customCss());
@@ -128,7 +130,23 @@ if (typeof window !== "undefined") {
 }
 
 export function setActiveTheme(id: string | null) {
+  setThemePreview({ active: false, id: null });
   saveThemes({ ...stored(), active: id && stored().themes.some((theme) => theme.id === id) ? id : null });
+}
+
+/** Apply a temporary preview without writing the selected theme to local storage. */
+export function previewTheme(id: string | null) {
+  setThemePreview({ active: true, id: id && stored().themes.some((theme) => theme.id === id) ? id : null });
+  applyThemeStyles();
+}
+
+export function cancelThemePreview() {
+  setThemePreview({ active: false, id: null });
+  applyThemeStyles();
+}
+
+export function commitThemePreview(id: string | null) {
+  setActiveTheme(id);
 }
 
 export function removeTheme(id: string) {
@@ -136,12 +154,13 @@ export function removeTheme(id: string) {
   saveThemes({ themes: current.themes.filter((theme) => theme.id !== id), active: current.active === id ? null : current.active });
 }
 
-export function installTheme(theme: Omit<Theme, "id"> & { id?: string }) {
+export function installTheme(theme: Omit<Theme, "id"> & { id?: string }, activate = true): Theme {
   const current = stored();
   const id = theme.id ?? `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const installed: Theme = { ...theme, id };
   const themes = [...current.themes.filter((item) => item.id !== id), installed];
-  saveThemes({ themes, active: id });
+  saveThemes({ themes, active: activate ? id : current.active });
+  return installed;
 }
 
 export function setCustomCss(css: string) {
@@ -169,8 +188,7 @@ export async function importThemeFile(file: File): Promise<Theme> {
   const css = await file.text();
   const parsed = parseTheme(css, file.name.replace(/\.css$/i, ""));
   if (!parsed.name.trim()) throw new Error("invalid-theme");
-  installTheme(parsed);
-  return installedThemes().find((theme) => theme.id === activeThemeId())!;
+  return installTheme(parsed, false);
 }
 
 applyThemeStyles();

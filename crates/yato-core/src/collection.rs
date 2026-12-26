@@ -16,6 +16,43 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{Error, Result, Track};
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteArtist {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub picture: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteAlbum {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub year: Option<String>,
+    #[serde(default)]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewedPage {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub artwork: Option<String>,
+    pub at: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Playlist {
@@ -55,6 +92,12 @@ pub struct CollectionData {
     pub playlists: Vec<Playlist>,
     #[serde(default)]
     pub history: Vec<Played>,
+    #[serde(default)]
+    pub favorite_artists: Vec<FavoriteArtist>,
+    #[serde(default)]
+    pub favorite_albums: Vec<FavoriteAlbum>,
+    #[serde(default)]
+    pub viewed_pages: Vec<ViewedPage>,
 }
 
 pub struct Collection {
@@ -109,6 +152,32 @@ impl Collection {
             } else {
                 d.liked.insert(0, track);
             }
+            Ok(())
+        })
+    }
+
+    pub fn toggle_favorite_artist(&self, artist: FavoriteArtist) -> Result<CollectionData> {
+        self.update(|d| {
+            if let Some(i) = d.favorite_artists.iter().position(|a| a.id == artist.id) { d.favorite_artists.remove(i); }
+            else { d.favorite_artists.insert(0, artist); }
+            Ok(())
+        })
+    }
+
+    pub fn toggle_favorite_album(&self, album: FavoriteAlbum) -> Result<CollectionData> {
+        self.update(|d| {
+            if let Some(i) = d.favorite_albums.iter().position(|a| a.id == album.id) { d.favorite_albums.remove(i); }
+            else { d.favorite_albums.insert(0, album); }
+            Ok(())
+        })
+    }
+
+    pub fn record_page_view(&self, kind: String, id: String, name: String, artist: Option<String>, artwork: Option<String>) -> Result<CollectionData> {
+        if kind != "artist" && kind != "album" { return Err(Error::Other("unsupported page history kind".into())); }
+        self.update(|d| {
+            d.viewed_pages.retain(|p| !(p.kind == kind && p.id == id));
+            d.viewed_pages.insert(0, ViewedPage { kind, id, name, artist, artwork, at: now_ms() });
+            d.viewed_pages.truncate(500);
             Ok(())
         })
     }
@@ -206,6 +275,7 @@ impl Collection {
     pub fn clear_history(&self) -> Result<CollectionData> {
         self.update(|d| {
             d.history.clear();
+            d.viewed_pages.clear();
             Ok(())
         })
     }

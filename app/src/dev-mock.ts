@@ -316,7 +316,7 @@ const writeRecent = (list: string[]) => {
 const cleanQuery = (q: unknown) => String(q).trim().split(/\s+/).join(" ");
 
 // Collection en mémoire (perdue au rechargement de la page).
-const coll: Collection = { liked: [], playlists: [], history: [] };
+const coll: Collection = { liked: [], playlists: [], history: [], favoriteArtists: [], favoriteAlbums: [], viewedPages: [] };
 let settings: import("./api").Settings = { crossfade: 0, resume: true, offlineOnly: false, discordPresence: false, customization: { primaryColor: "#9718ed", secondaryColor: "#d17aff" }, outputProfiles: {}, outputDevice: null, fx: { preamp: 0, balance: 0, stereoWidth: 1, normalize: false, limiter: true, channelMode: "stereo", bass: 0, mid: 0, presence: 0, treble: 0, reverb: 0, speed: 1, radio: 0 } };
 let plCounter = 0;
 const copy = (): Collection => structuredClone(coll);
@@ -339,7 +339,23 @@ const handlers: Record<string, (args: any) => unknown> = {
   },
   remove_recent_search: ({ query }) => writeRecent(readRecent().filter((x) => x.toLowerCase() !== cleanQuery(query).toLowerCase())),
   clear_recent_searches: () => writeRecent([]),
-  clear_history: () => ((coll.history = []), copy()),
+  clear_history: () => ((coll.history = []), (coll.viewedPages = []), copy()),
+  toggle_favorite_artist: ({ artist }) => {
+    const index = coll.favoriteArtists.findIndex((saved) => saved.id === artist.id);
+    if (index >= 0) coll.favoriteArtists.splice(index, 1); else coll.favoriteArtists.unshift(artist);
+    return copy();
+  },
+  toggle_favorite_album: ({ album }) => {
+    const index = coll.favoriteAlbums.findIndex((saved) => saved.id === album.id);
+    if (index >= 0) coll.favoriteAlbums.splice(index, 1); else coll.favoriteAlbums.unshift(album);
+    return copy();
+  },
+  record_page_view: ({ kind, id, name, artist, artwork }) => {
+    coll.viewedPages = coll.viewedPages.filter((page) => page.kind !== kind || page.id !== id);
+    coll.viewedPages.unshift({ kind, id, name, artist, artwork, at: Date.now() });
+    coll.viewedPages = coll.viewedPages.slice(0, 500);
+    return copy();
+  },
   get_settings: () => ({ ...settings }),
   set_discord_presence: () => undefined,
   output_devices: () => ({ devices: DEVICES, selected: outputDevice, active: outputDevice ?? DEVICES[0].id }),

@@ -919,6 +919,9 @@ mod tests {
             liked: vec![liked.clone()],
             playlists: vec![Playlist { id: "pl".into(), name: "x".into(), tracks: vec![in_pl.clone()], created: 0, cover: None }],
             history: Vec::new(),
+            favorite_artists: Vec::new(),
+            favorite_albums: Vec::new(),
+            viewed_pages: Vec::new(),
         };
         let skips = vec![listen("s", 3, 4.0), listen("s", 2, 5.0)];
         let p = profile(&[], &skips, &tracks, &coll, NOW);

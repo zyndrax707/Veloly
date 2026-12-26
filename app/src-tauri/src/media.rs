@@ -25,6 +25,10 @@ use souvlaki::{
 pub fn spawn(hwnd: Option<*mut c_void>, cover_dir: PathBuf, controller: Arc<Controller>) -> Option<mpsc::Sender<Snapshot>> {
     let (tx, rx) = mpsc::channel::<Snapshot>();
     let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel::<MediaControlEvent>();
+    #[cfg(target_os = "ios")]
+    let route_events_tx = events_tx.clone();
+    #[cfg(target_os = "ios")]
+    let route_controller = controller.clone();
     let hwnd = hwnd.map(|h| h as usize); // un pointeur brut ne peut pas changer de thread
     let config = move || PlatformConfig {
         display_name: "Veloly",
@@ -38,6 +42,7 @@ pub fn spawn(hwnd: Option<*mut c_void>, cover_dir: PathBuf, controller: Arc<Cont
     let attached = {
         let mut controls = MediaControls::new(config()).ok()?;
         controls.attach(move |e| { let _ = events_tx.send(e); }).ok()?;
+        ios::configure_commands();
         controls
     };
 
@@ -55,8 +60,27 @@ pub fn spawn(hwnd: Option<*mut c_void>, cover_dir: PathBuf, controller: Arc<Cont
                 controls
             };
             let mut shown = Shown::default();
-            for snap in rx {
-                shown.update(&mut controls, &snap, &cover_dir);
+            #[cfg(target_os = "ios")]
+            let mut had_private_route = ios::private_output_present();
+            loop {
+                match rx.recv_timeout(Duration::from_millis(300)) {
+                    Ok(snap) => shown.update(&mut controls, &snap, &cover_dir),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                #[cfg(target_os = "ios")]
+                {
+                    let has_private_route = ios::private_output_present();
+                    if had_private_route == Some(true)
+                        && has_private_route == Some(false)
+                        && route_controller.snapshot().status == Status::Playing
+                    {
+                        let _ = route_events_tx.send(MediaControlEvent::Pause);
+                    }
+                    if has_private_route.is_some() {
+                        had_private_route = has_private_route;
+                    }
+                }
             }
         })
         .ok()?;
@@ -65,9 +89,13 @@ pub fn spawn(hwnd: Option<*mut c_void>, cover_dir: PathBuf, controller: Arc<Cont
     tauri::async_runtime::spawn(async move {
         while let Some(event) = events_rx.recv().await {
             let snap = controller.snapshot();
+            #[cfg(target_os = "ios")]
+            if matches!(&event, MediaControlEvent::Toggle | MediaControlEvent::Play | MediaControlEvent::Next | MediaControlEvent::Previous) {
+                crate::ios_audio_session();
+            }
             let _ = match event {
                 MediaControlEvent::Toggle => controller.toggle().await,
-                MediaControlEvent::Play if snap.status != Status::Playing => controller.toggle().await,
+                MediaControlEvent::Play => controller.play().await,
                 MediaControlEvent::Pause if snap.status == Status::Playing => controller.toggle().await,
                 MediaControlEvent::Next => controller.next().await,
                 MediaControlEvent::Previous => controller.previous().await,
@@ -157,10 +185,12 @@ impl Shown {
                 Status::Idle | Status::Error => MediaPlayback::Stopped,
             };
             let _ = controls.set_playback(playback);
-            #[cfg(target_os = "ios")]
-            ios::set_rate(snap.status == Status::Playing, snap.position.max(0.0), duration);
             self.status = Some(snap.status);
         }
+        // Réécrire régulièrement le temps écoulé et la vitesse garde l'écran verrouillé,
+        // Dynamic Island et le Centre de contrôle synchronisés avec l'horloge du lecteur.
+        #[cfg(target_os = "ios")]
+        ios::set_rate(snap.status == Status::Playing, snap.position.max(0.0), duration);
         self.position = snap.position;
     }
 }
@@ -172,8 +202,59 @@ impl Shown {
 mod ios {
     use objc2::{
         msg_send,
-        runtime::{AnyClass, AnyObject},
+        runtime::{AnyClass, AnyObject, Bool},
     };
+
+    /// Évite que le système affiche les commandes de saut ±15 s à la place de précédent/suivant.
+    pub fn configure_commands() {
+        unsafe {
+            let Some(class) = AnyClass::get(c"MPRemoteCommandCenter") else { return };
+            let center: *mut AnyObject = msg_send![class, sharedCommandCenter];
+            if center.is_null() { return; }
+            let previous: *mut AnyObject = msg_send![&*center, previousTrackCommand];
+            let next: *mut AnyObject = msg_send![&*center, nextTrackCommand];
+            let _: () = msg_send![&*previous, setEnabled: Bool::YES];
+            let _: () = msg_send![&*next, setEnabled: Bool::YES];
+            let skip_forward: *mut AnyObject = msg_send![&*center, skipForwardCommand];
+            let skip_backward: *mut AnyObject = msg_send![&*center, skipBackwardCommand];
+            let seek_forward: *mut AnyObject = msg_send![&*center, seekForwardCommand];
+            let seek_backward: *mut AnyObject = msg_send![&*center, seekBackwardCommand];
+            let _: () = msg_send![&*skip_forward, setEnabled: Bool::NO];
+            let _: () = msg_send![&*skip_backward, setEnabled: Bool::NO];
+            let _: () = msg_send![&*seek_forward, setEnabled: Bool::NO];
+            let _: () = msg_send![&*seek_backward, setEnabled: Bool::NO];
+        }
+    }
+
+    /// Détecte casque, AirPods, USB ou autoradio pour mettre en pause quand ils disparaissent.
+    pub fn private_output_present() -> Option<bool> {
+        objc2::rc::autoreleasepool(|_| unsafe {
+            let (Some(session_class), Some(string_class)) = (AnyClass::get(c"AVAudioSession"), AnyClass::get(c"NSString")) else {
+                return None;
+            };
+            let session: *mut AnyObject = msg_send![session_class, sharedInstance];
+            let route: *mut AnyObject = msg_send![&*session, currentRoute];
+            let outputs: *mut AnyObject = msg_send![&*route, outputs];
+            if outputs.is_null() { return None; }
+            let count: usize = msg_send![&*outputs, count];
+            let known: [*mut AnyObject; 5] = [
+                msg_send![string_class, stringWithUTF8String: c"Headphones".as_ptr()],
+                msg_send![string_class, stringWithUTF8String: c"BluetoothA2DP".as_ptr()],
+                msg_send![string_class, stringWithUTF8String: c"BluetoothHFP".as_ptr()],
+                msg_send![string_class, stringWithUTF8String: c"BluetoothLE".as_ptr()],
+                msg_send![string_class, stringWithUTF8String: c"USB".as_ptr()],
+            ];
+            for index in 0..count {
+                let output: *mut AnyObject = msg_send![&*outputs, objectAtIndex: index];
+                let port_type: *mut AnyObject = msg_send![&*output, portType];
+                for candidate in known {
+                    let equal: Bool = msg_send![&*port_type, isEqualToString: candidate];
+                    if equal.as_bool() { return Some(true); }
+                }
+            }
+            Some(false)
+        })
+    }
 
     unsafe extern "C" {
         static MPNowPlayingInfoPropertyPlaybackRate: *mut AnyObject;

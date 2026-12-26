@@ -11,7 +11,7 @@ import { HistoryView } from "./history";
 import { RecapCard, recapSeason, StatsView } from "./stats";
 import { Recap } from "./recap";
 import { loadRecentSearches, recent, RecentSearches, rememberSearch } from "./recent";
-import { closeTrackMenu, collection, createPlaylist, dismissToast, loadCollection, notify, recentTracks, toast, trackMenu } from "./collection";
+import { closeTrackMenu, collection, createPlaylist, dismissToast, loadCollection, notify, recentTracks, recordPageView, toast, trackMenu } from "./collection";
 import { handleBackButton, isAndroid, isIOS, isMobile } from "./mobile";
 import { checkForUpdates, UpdateCard } from "./update-card";
 import { dismissSplash } from "./splash";
@@ -27,7 +27,7 @@ import { recordFirstLaunch } from "./telemetry";
 import { LikedView, PlaylistView } from "./playlist";
 import { Backdrop, NowPlaying, PlayerBar } from "./player";
 import { DiscoverView, discoverSections, listenDiscover, loadDiscover, refreshDiscover } from "./discover";
-import { AlbumLink, ArtistLinks, Carousel, cancelHover, Cover, Empty, hoverPrefetch, Loader, PlaylistArt, SourceTag, TrackCard, TrackList, TrackMenuHost, YtDlpBadge } from "./ui";
+import { AlbumLink, ArtistLinks, cancelHover, Cover, Empty, hoverPrefetch, Loader, PlaylistArt, SourceTag, TrackList, TrackMenuHost, YtDlpBadge } from "./ui";
 
 /** `hub` : page « Ta musique » du téléphone (bibliothèque, likes, playlists, historique, stats). */
 type View = "discover" | "library" | "liked" | "history" | "stats" | "playlist" | "settings" | "search" | "artist" | "album" | "hub";
@@ -157,6 +157,15 @@ export default function App() {
       if (p.kind === "artist") setArtistPage(d as ArtistPage | null | undefined);
       else setAlbumPage(d as AlbumPage | null | undefined);
     };
+    const recordViewed = (d: ArtistPage | AlbumPage) => {
+      if (p.kind === "artist") {
+        const artist = d as ArtistPage;
+        void recordPageView("artist", artist.id, artist.name, null, artist.picture);
+      } else {
+        const album = d as AlbumPage;
+        void recordPageView("album", album.id, album.title, album.artists.map((a) => a.name).join(", ") || null, album.cover);
+      }
+    };
     nameForTransition(from, "hero-art");
     switchTo(() => {
       setPage(p);
@@ -164,10 +173,11 @@ export default function App() {
       setView(p.kind);
     }, kind);
     if (quick && "error" in quick) fail(quick.error);
+    if (quick && "data" in quick && id === pageLoad) recordViewed(quick.data);
     if (!quick) {
       try {
         const data = await request;
-        if (id === pageLoad) setData(data);
+        if (id === pageLoad) { setData(data); recordViewed(data); }
       } catch (e) {
         if (id === pageLoad) setData(null);
         fail(e);
@@ -526,13 +536,15 @@ export default function App() {
   }
 
   // ---------- Bibliothèque ----------
-  const withScan = async (f: () => Promise<unknown>) => {
+  const withScan = async <T,>(f: () => Promise<T>): Promise<T | undefined> => {
     setScanning(true);
     try {
-      await f();
+      const result = await f();
       await reloadLibrary();
+      return result;
     } catch (e) {
       fail(e);
+      return undefined;
     } finally {
       setScanning(false);
     }
@@ -556,7 +568,8 @@ export default function App() {
       if (usesMobileFilePicker()) {
         const files = await chooseMobileAudioFiles();
         if (!files.length) return;
-        await withScan(() => api.importAudioFiles(files));
+        const report = await withScan(() => api.importAudioFiles(files));
+        if (report) notify(t.mobileImportSummary(report.imported, report.duplicates, report.failed), report.failed && !report.imported && !report.duplicates ? "error" : "info");
         goTo("library");
         return;
       }
@@ -577,10 +590,12 @@ export default function App() {
       if (usesMobileFilePicker()) {
         const files = await chooseMobileAudioFiles();
         if (!files.length) return;
-        await withScan(async () => {
-          await api.importAudioFiles(files);
+        const report = await withScan(async () => {
+          const result = await api.importAudioFiles(files);
           await api.removeFolder(oldPath);
+          return result;
         });
+        if (report) notify(t.mobileImportSummary(report.imported, report.duplicates, report.failed), report.failed && !report.imported && !report.duplicates ? "error" : "info");
         return;
       }
       const dir = await open({ directory: true, multiple: false, title: t.chooseFolder });
@@ -870,24 +885,11 @@ export default function App() {
 
             <Match when={view() === "discover"}>
               <Show when={discoverSections()} fallback={<Loader />}>
-                <DiscoverView snap={snap()} onPlay={play} onError={fail}>
+                <DiscoverView snap={snap()} onPlay={play} onError={fail} recentTracks={recentTracks} likedTracks={() => collection().liked} onHistory={() => goTo("history")}>
                   <Show when={recapHighlighted()}>
                     <div class="discover-recap">
                       <RecapCard year={thisYear} title={t.recapReady(thisYear)} onOpen={() => openRecap(thisYear)} onDismiss={markRecapSeen} />
                     </div>
-                  </Show>
-                  <Show when={recentTracks().length > 0}>
-                    <section class="section">
-                      <h2 class="section-title">
-                        {t.recentlyPlayed}
-                        <button class="link-btn section-link" onClick={() => goTo("history")}>{t.seeAll}</button>
-                      </h2>
-                      <Carousel class="recent">
-                        <For each={recentTracks().slice(0, 12)}>
-                          {(t, i) => <TrackCard track={t} index={i()} playing={isCurrent(t)} onPlay={() => play(recentTracks(), i())} />}
-                        </For>
-                      </Carousel>
-                    </section>
                   </Show>
                 </DiscoverView>
               </Show>
@@ -898,6 +900,24 @@ export default function App() {
       </main>
 
       <PlayerBar snap={snap()} position={position()} run={run} onExpand={() => setNowPlaying(!expanded())} expanded={expanded()} />
+
+      <Show when={snap().status === "loading" && snap().position > 1}>
+        <div class="playback-recovery" role="status" aria-live="polite">
+          <span class="playback-recovery-dot" aria-hidden="true" />
+          <span>{t.playbackReconnecting}</span>
+          <strong>{t.playbackResumeAt(formatTime(snap().position))}</strong>
+        </div>
+      </Show>
+      <Show when={snap().status === "error" && snap().track}>
+        <div class="playback-recovery interrupted" role="alert">
+          <span class="playback-recovery-dot" aria-hidden="true" />
+          <span class="playback-recovery-copy">
+            <strong>{t.playbackInterrupted}</strong>
+            <small>{userError(snap().error ?? t.errorTryAgain)} · {t.playbackResumeAt(formatTime(snap().position))}</small>
+          </span>
+          <button class="primary" onClick={() => run(api.toggle)}>{t.retryPlayback}</button>
+        </div>
+      </Show>
 
 
       <TabBar active={tab()} dot={recapHighlighted()} onSelect={selectTab} />

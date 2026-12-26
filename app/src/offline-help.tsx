@@ -1,9 +1,11 @@
 import { IconClose } from "./icons";
 import { lang, t } from "./i18n";
 import { offlineGuide } from "./offline-guide";
+import { isAndroid, isIOS } from "./mobile";
 
 export function OfflineHelpDialog(props: { onClose: () => void }) {
   const guide = () => offlineGuide[lang()];
+  const mobile = () => isAndroid || isIOS;
   return (
     <div class="dialog-layer" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
       <section class="dialog offline-guide" role="dialog" aria-modal="true" aria-labelledby="offline-guide-title">
@@ -13,9 +15,9 @@ export function OfflineHelpDialog(props: { onClose: () => void }) {
             <IconClose />
           </button>
         </div>
-        <p class="muted small">{guide().intro}</p>
+        <p class="muted small">{mobile() ? guide().mobileIntro : guide().intro}</p>
         <ol class="offline-guide-steps">
-          {guide().steps.map((step) => (
+          {(mobile() ? guide().mobileSteps : guide().steps).map((step) => (
             <li>
               <strong>{step.title}</strong>
               <p class="muted small">{step.text}</p>

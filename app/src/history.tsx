@@ -5,6 +5,7 @@ import { clearHistory, collection } from "./collection";
 import { IconClock, IconPlay, IconTrash } from "./icons";
 import { locale, t } from "./i18n";
 import { TrackCard, TrackList } from "./ui";
+import { openAlbum, openArtist } from "./nav";
 
 type Props = { snap: Snapshot; onPlay: (tracks: Track[], index: number) => void };
 
@@ -33,6 +34,7 @@ const clock = (ms: number) => new Intl.DateTimeFormat(locale(), { hour: "numeric
 
 export function HistoryView(props: Props) {
   const history = () => collection().history;
+  const viewed = () => collection().viewedPages;
 
   /**
    * Chaque morceau une seule fois, à sa dernière écoute (l'historique va du plus récent au plus
@@ -87,11 +89,9 @@ export function HistoryView(props: Props) {
             </p>
           </Show>
         </div>
-        <Show when={history().length > 0}>
+        <Show when={history().length > 0 || viewed().length > 0}>
           <div class="actions">
-            <button class="primary" onClick={() => props.onPlay(history().map((p) => p.track), 0)}>
-              <IconPlay size={16} /> {t.playAll}
-            </button>
+            <Show when={history().length > 0}><button class="primary" onClick={() => props.onPlay(history().map((p) => p.track), 0)}><IconPlay size={16} /> {t.playAll}</button></Show>
             <button classList={{ ghost: true, danger: confirm() }} onClick={clear}>
               <IconTrash /> {confirm() ? t.confirmDelete : t.clearHistory}
             </button>
@@ -100,7 +100,7 @@ export function HistoryView(props: Props) {
       </div>
 
       <Show
-        when={history().length > 0}
+        when={history().length > 0 || viewed().length > 0}
         fallback={
           <div class="empty-state">
             <IconClock size={26} />
@@ -109,6 +109,23 @@ export function HistoryView(props: Props) {
           </div>
         }
       >
+        <Show when={viewed().length > 0}>
+          <section class="section">
+            <h2 class="section-title">{t.recentlyViewed}</h2>
+            <div class="grid">
+              <For each={viewed()}>{(item) => (
+                <button class="card" onClick={() => item.kind === "artist"
+                  ? openArtist({ id: item.id, name: item.name })
+                  : openAlbum({ id: item.id, title: item.name, artist: item.artist })}>
+                  <div class="card-art"><div class={item.kind === "artist" ? "artist-photo sm" : "cover lg"}>
+                    <Show when={item.artwork}>{(src) => <img src={src()} alt="" loading="lazy" />}</Show>
+                  </div></div>
+                  <div class="card-title">{item.name}</div>
+                  <div class="card-sub">{item.kind === "artist" ? t.artist : item.artist || t.kind.album}</div>
+                </button>
+              )}</For></div>
+          </section>
+        </Show>
         <Show when={mostPlayed().length >= 3}>
           <section class="section">
             <h2 class="section-title">{t.mostPlayed}</h2>

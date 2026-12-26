@@ -1,13 +1,14 @@
 // Pages de la collection : titres likés et playlists.
-import { createEffect, createSignal, on, Show } from "solid-js";
+import { createEffect, createSignal, For, on, Show } from "solid-js";
 import { api, formatTime, type Snapshot, type Track } from "./api";
 import { createPlaylistShareLink } from "./playlist-share";
 import {
   collection, deletePlaylist, imageToCover, moveInPlaylist, notify, openTrackMenu, playlistById, renamePlaylist, setPlaylistCover,
 } from "./collection";
-import { IconClose, IconEdit, IconHeart, IconImage, IconLink, IconMore, IconPlay, IconPlaylist, IconTrash } from "./icons";
+import { IconClose, IconEdit, IconHeart, IconImage, IconLink, IconMore, IconNote, IconPlay, IconPlaylist, IconTrash, IconUser } from "./icons";
 import { PlaylistArt, TrackList } from "./ui";
 import { t } from "./i18n";
+import { openAlbum, openArtist } from "./nav";
 
 type Common = { snap: Snapshot; onPlay: (tracks: Track[], index: number) => void };
 
@@ -28,6 +29,8 @@ function currentOccurrence(tracks: Track[], snap: Snapshot): number | undefined 
 
 export function LikedView(props: Common) {
   const tracks = () => collection().liked;
+  const artists = () => collection().favoriteArtists;
+  const albums = () => collection().favoriteAlbums;
   return (
     <div class="album-page">
       <header class="artist-head album-head">
@@ -49,17 +52,33 @@ export function LikedView(props: Common) {
         </div>
       </header>
       <section class="section">
-        <Show
-          when={tracks().length > 0}
-          fallback={
-            <div class="empty-state">
-              <IconHeart size={26} />
-              <h2>{t.noLiked}</h2>
-              <p class="muted">{t.noLikedText}</p>
-            </div>
-          }
-        >
+        <Show when={tracks().length > 0}>
           <TrackList tracks={tracks()} current={props.snap.track?.id} status={props.snap.status} onPlay={(i) => props.onPlay(tracks(), i)} showAlbum />
+        </Show>
+        <Show when={artists().length > 0}>
+          <h2 class="section-title">{t.favoriteArtists}</h2>
+          <div class="grid artists-grid">
+            <For each={artists()}>{(artist) => (
+              <button class="card artist-card" onClick={() => openArtist({ id: artist.id, name: artist.name })}>
+                <div class="artist-photo sm">{artist.picture ? <img src={artist.picture} alt="" loading="lazy" /> : <IconUser />}</div>
+                <div class="card-title">{artist.name}</div><div class="card-sub">{t.artist}</div>
+              </button>
+            )}</For>
+          </div>
+        </Show>
+        <Show when={albums().length > 0}>
+          <h2 class="section-title">{t.favoriteAlbums}</h2>
+          <div class="grid albums-grid">
+            <For each={albums()}>{(album) => (
+              <button class="card" onClick={() => openAlbum({ id: album.id, title: album.title, artist: album.artist })}>
+                <div class="card-art"><div class="cover lg">{album.cover ? <img src={album.cover} alt="" loading="lazy" /> : <IconNote />}</div></div>
+                <div class="card-title">{album.title}</div><div class="card-sub">{album.artist || t.kind.album}</div>
+              </button>
+            )}</For>
+          </div>
+        </Show>
+        <Show when={!tracks().length && !artists().length && !albums().length}>
+          <div class="empty-state"><IconHeart size={26} /><h2>{t.noLiked}</h2><p class="muted">{t.noLikedText}</p></div>
         </Show>
       </section>
     </div>

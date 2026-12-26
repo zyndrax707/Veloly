@@ -39,6 +39,8 @@ jobs:
       - name: Build VitePress documentation
         run: npm run build
         working-directory: docs
+        env:
+          DOCS_BASE: /Veloly/docs/
       - name: Add documentation to the website
         run: |
           mkdir -p site/docs

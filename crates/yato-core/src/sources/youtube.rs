@@ -44,7 +44,23 @@ type DirectUrls = Arc<Mutex<std::collections::HashMap<String, (Instant, String, 
 async fn fetch_direct(rp: &RustyPipe, http: &reqwest::Client, direct: &DirectUrls, id: &str) -> Option<(String, u64)> {
     let t0 = Instant::now();
     let mut found = None;
-    if cfg!(any(target_os = "android", target_os = "ios")) {
+    if cfg!(target_os = "ios") {
+        // Les URL du client iOS de rustypipe sont connues pour être coupées après ~1 Mo
+        // (environ une minute). Elles ne doivent jamais servir de repli sur iPhone.
+        for attempt in 0..3 {
+            if let Some(url) = visionos_direct(rp, http, id).await {
+                found = Some(url);
+                break;
+            }
+            if attempt < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(300 * (attempt + 1))).await;
+            }
+        }
+        crate::timing::step("flux direct : adresse compatible obtenue (visionOS)", t0);
+        if found.is_none() {
+            return None;
+        }
+    } else if cfg!(target_os = "android") {
         found = visionos_direct(rp, http, id).await;
         crate::timing::step("flux direct : adresse obtenue (visionOS)", t0);
     }
@@ -140,9 +156,19 @@ impl YouTubeMusicSource {
 
     fn cached(&self, id: &str) -> Option<Download> {
         let mut cache = self.cache.lock();
-        let entry = cache.iter_mut().find(|(k, _, d)| k == id && !d.failed())?;
-        entry.1 = Instant::now();
-        Some(entry.2.clone())
+        let failed = cache.iter().any(|(key, _, download)| key == id && download.failed());
+        cache.retain(|(key, _, download)| key != id || !download.failed());
+        let result = cache.iter_mut().find(|(key, _, _)| key == id).map(|entry| {
+            entry.1 = Instant::now();
+            entry.2.clone()
+        });
+        drop(cache);
+        if failed {
+            // Une adresse YouTube ayant coupé son flux ne doit pas être réutilisée au prochain
+            // essai : on redemande une URL signée récente.
+            self.direct.lock().remove(id);
+        }
+        result
     }
 
     /// Le téléchargement de `id` : celui du cache, ou un nouveau.

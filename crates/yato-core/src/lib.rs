@@ -32,7 +32,7 @@ pub mod stream;
 pub mod timing;
 pub mod ytdlp;
 
-pub use collection::{Collection, CollectionData, Played, Playlist, load_json};
+pub use collection::{Collection, CollectionData, FavoriteAlbum, FavoriteArtist, Played, Playlist, ViewedPage, load_json};
 pub use error::{Error, Result};
 pub use searches::RecentSearches;
 pub use stats::{ListenLog, ListenTracker, Period, Stats};

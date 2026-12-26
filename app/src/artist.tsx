@@ -1,8 +1,9 @@
 // Fiche d'un artiste : photo, titres populaires, albums, singles, artistes similaires.
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { api, type Album, type ArtistPage, type Snapshot, type Track } from "./api";
-import { IconBack, IconPlay, IconUser } from "./icons";
+import { IconBack, IconHeart, IconPlay, IconUser } from "./icons";
 import { openAlbum, openArtist } from "./nav";
+import { collection, toggleFavoriteArtist } from "./collection";
 import { Empty, Loader, TrackList } from "./ui";
 import { t } from "./i18n";
 
@@ -48,6 +49,11 @@ export function ArtistView(props: {
               <div class="artist-body">
                 <div class="eyebrow">{t.artist}</div>
                 <h1 class="artist-name">{p().name}</h1>
+                <button class="icon-btn" title={collection().favoriteArtists.some((a) => a.id === p().id) ? t.removeFavorite : t.addFavorite}
+                  aria-label={collection().favoriteArtists.some((a) => a.id === p().id) ? t.removeFavorite : t.addFavorite}
+                  onClick={() => toggleFavoriteArtist({ id: p().id, name: p().name, picture: p().picture })}>
+                  <IconHeart filled={collection().favoriteArtists.some((a) => a.id === p().id)} />
+                </button>
                 <Show when={p().top.length > 0}>
                   <button class="primary hero-play" onClick={() => props.onPlay(p().top, 0)}>
                     <IconPlay size={18} /> {t.play}
