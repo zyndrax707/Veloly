@@ -28,8 +28,30 @@ env:
   RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
 
 jobs:
+  prepare-release:
+    name: Prepare release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Create the release if needed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; platform jobs will add their assets."
+            exit 0
+          fi
+          version="${RELEASE_TAG#v}"
+          notes=$(awk -v v="$version" '/^## /{ if (f) exit; f = ($2 == v); next } f' CHANGELOG.md | sed -e '/./,$!d')
+          gh release create "$RELEASE_TAG" --verify-tag --title "Veloly $RELEASE_TAG" --notes "$notes"
+
   build:
     name: ${{ matrix.name }}
+    needs: prepare-release
     strategy:
       fail-fast: false
       matrix:
@@ -115,7 +137,7 @@ jobs:
   # The release exists once the desktop builds are done: the APK is added to it.
   android:
     name: Android
-    needs: build
+    needs: prepare-release
     runs-on: ubuntu-latest
     env:
       VITE_VELOLY_TELEMETRY_URL: ${{ vars.VELOLY_TELEMETRY_URL }}
@@ -182,7 +204,7 @@ jobs:
   # releases/latest/download/555-sidestore.json and offers the new version on the phone.
   ios:
     name: iPhone and iPad
-    needs: build
+    needs: prepare-release
     runs-on: macos-latest
     env:
       VITE_VELOLY_TELEMETRY_URL: ${{ vars.VELOLY_TELEMETRY_URL }}
