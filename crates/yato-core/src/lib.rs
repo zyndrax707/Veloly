@@ -35,7 +35,7 @@ pub mod ytdlp;
 pub use collection::{Collection, CollectionData, FavoriteAlbum, FavoriteArtist, Played, Playlist, ViewedPage, load_json};
 pub use error::{Error, Result};
 pub use searches::RecentSearches;
-pub use stats::{ListenLog, ListenTracker, Period, Stats};
+pub use stats::{Listen, ListenLog, ListenLogData, ListenTracker, Period, Stats};
 /// Le client HTTP partagé (même version pour l'interface que pour le cœur).
 pub use reqwest;
 pub use model::{ArtistRef, Location, Track};

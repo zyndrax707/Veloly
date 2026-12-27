@@ -39,6 +39,7 @@ export default defineConfig({
           { text: 'Sound and appearance', link: '/guide/sound' },
           { text: 'Listen offline', link: '/guide/offline' },
           { text: 'Playback recovery and device checks', link: '/guide/playback-reliability' },
+          { text: 'Sync between devices', link: '/guide/device-sync' },
           { text: 'Privacy and network use', link: '/guide/privacy' },
           { text: 'Troubleshooting', link: '/guide/troubleshooting' },
         ],

@@ -18,7 +18,7 @@ use std::{
 };
 
 use yato_core::{
-    ArtistRef, Collection, CollectionData, FavoriteAlbum, FavoriteArtist, Controller, Error, ListenLog, ListenTracker, Period, RecentSearches, Repeat, Session,
+    ArtistRef, Collection, CollectionData, FavoriteAlbum, FavoriteArtist, Controller, Error, ListenLog, ListenLogData, ListenTracker, Period, RecentSearches, Repeat, Session,
     Location, Snapshot, SourceInfo, SourceRegistry, Stats, Track,
     discover::{self, Discover, Section},
     lyrics::{Lyrics, LyricsClient},
@@ -70,6 +70,61 @@ struct AudioImportReport {
     imported: usize,
     duplicates: usize,
     failed: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncSnapshot {
+    version: u8,
+    collection: CollectionData,
+    listen_log: ListenLogData,
+    settings: Settings,
+}
+
+fn portable_track(track: &Track) -> Track {
+    let mut portable = track.clone();
+    strip_local_artwork(&mut portable.artwork);
+    if matches!(portable.location, Location::File { .. }) {
+        let fingerprint = format!("{}\n{}\n{}\n{}", portable.title, portable.artist, portable.album.as_deref().unwrap_or(""), portable.duration.unwrap_or_default());
+        let hash = Sha256::digest(fingerprint.as_bytes());
+        let id = hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        portable.id = format!("local-sync:{id}");
+        portable.source = "local".into();
+        portable.location = Location::File { path: PathBuf::new() };
+        if portable.artwork.is_none() {
+            portable.has_cover = false;
+        }
+    }
+    portable
+}
+
+fn strip_local_artwork(artwork: &mut Option<String>) {
+    let Some(value) = artwork.as_deref() else { return; };
+    let bytes = value.as_bytes();
+    let windows_path = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    let local_path = value.starts_with('/') || value.starts_with("\\\\") || windows_path;
+    let local_uri = ["data:", "file:", "content:", "asset:"]
+        .iter()
+        .any(|scheme| value.to_ascii_lowercase().starts_with(scheme));
+    if local_path || local_uri {
+        *artwork = None;
+    }
+}
+
+fn portable_collection(mut collection: CollectionData) -> CollectionData {
+    for track in &mut collection.liked { *track = portable_track(track); }
+    for playlist in &mut collection.playlists {
+        for track in &mut playlist.tracks { *track = portable_track(track); }
+        strip_local_artwork(&mut playlist.cover);
+    }
+    for played in &mut collection.history { played.track = portable_track(&played.track); }
+    for artist in &mut collection.favorite_artists { strip_local_artwork(&mut artist.picture); }
+    for album in &mut collection.favorite_albums { strip_local_artwork(&mut album.cover); }
+    for page in &mut collection.viewed_pages { strip_local_artwork(&mut page.artwork); }
+    collection
 }
 
 fn local_audio_fingerprint(path: &Path) -> std::io::Result<String> {
@@ -339,6 +394,93 @@ fn import_collection_data(state: State<'_, AppState>, data: String) -> Res<Colle
     }
     let collection: CollectionData = serde_json::from_str(&data).map_err(|e| Error::Other(e.to_string()))?;
     state.collection.replace(collection)
+}
+
+#[tauri::command]
+fn export_sync_snapshot(state: State<'_, AppState>) -> Res<String> {
+    let mut listen_log = state.listens.export_data();
+    let mut id_map = std::collections::HashMap::new();
+    for track in &mut listen_log.tracks {
+        let safe = portable_track(track);
+        id_map.insert(track.id.clone(), safe.id.clone());
+        *track = safe;
+    }
+    for listen in listen_log.listens.iter_mut().chain(listen_log.skips.iter_mut()) {
+        if let Some(id) = id_map.get(&listen.id) { listen.id = id.clone(); }
+    }
+    let mut portable_settings = state.settings.lock().clone();
+    portable_settings.output_device = None;
+    portable_settings.output_profiles.clear();
+    serde_json::to_string(&SyncSnapshot {
+        version: 1,
+        collection: portable_collection(state.collection.get()),
+        listen_log,
+        settings: portable_settings,
+    }).map_err(|error| Error::Other(error.to_string()))
+}
+
+#[tauri::command]
+fn import_sync_snapshot(app: tauri::AppHandle, state: State<'_, AppState>, data: String) -> Res<CollectionData> {
+    const MAX_SYNC_BYTES: usize = 100 * 1024 * 1024;
+    if data.len() > MAX_SYNC_BYTES { return Err(Error::Other("sync snapshot is larger than 100 MiB".into())); }
+    let mut incoming: SyncSnapshot = serde_json::from_str(&data).map_err(|error| Error::Other(error.to_string()))?;
+    if incoming.version != 1 { return Err(Error::Other("unsupported sync snapshot version".into())); }
+
+    // Make a local recovery copy before any remote data can replace this install.
+    let backup_dir = state.settings_path.parent().ok_or_else(|| Error::Other("sync backup path unavailable".into()))?.join("sync-backups");
+    std::fs::create_dir_all(&backup_dir).map_err(|error| Error::Other(error.to_string()))?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |duration| duration.as_millis());
+    let backup = SyncSnapshot {
+        version: 1,
+        collection: state.collection.get(),
+        listen_log: state.listens.export_data(),
+        settings: state.settings.lock().clone(),
+    };
+    let backup_path = backup_dir.join(format!("before-sync-{now}.json"));
+    std::fs::write(&backup_path, serde_json::to_vec(&backup).map_err(|error| Error::Other(error.to_string()))?)
+        .map_err(|error| Error::Other(error.to_string()))?;
+
+    // Reconnect metadata-only local entries to matching files already indexed on this device.
+    let local_tracks = state.library.tracks();
+    let mut id_map = std::collections::HashMap::new();
+    let mut remap = |track: &mut Track| {
+        if track.source != "local" || !matches!(track.location, Location::File { .. }) { return; }
+        let old_id = track.id.clone();
+        let matched = local_tracks.iter().find(|local| {
+            local.title.eq_ignore_ascii_case(&track.title)
+                && local.artist.eq_ignore_ascii_case(&track.artist)
+                && local.album.as_deref().unwrap_or("").eq_ignore_ascii_case(track.album.as_deref().unwrap_or(""))
+                && local.duration.zip(track.duration).is_none_or(|(a, b)| (a - b).abs() <= 5.0)
+        });
+        if let Some(local) = matched {
+            *track = local.clone();
+            id_map.insert(old_id, local.id.clone());
+        }
+    };
+    for track in &mut incoming.collection.liked { remap(track); }
+    for playlist in &mut incoming.collection.playlists { for track in &mut playlist.tracks { remap(track); } }
+    for played in &mut incoming.collection.history { remap(&mut played.track); }
+    for track in &mut incoming.listen_log.tracks { remap(track); }
+    for listen in incoming.listen_log.listens.iter_mut().chain(incoming.listen_log.skips.iter_mut()) {
+        if let Some(id) = id_map.get(&listen.id) { listen.id = id.clone(); }
+    }
+
+    let collection = state.collection.replace(incoming.collection)?;
+    state.listens.replace_data(incoming.listen_log)?;
+    let mut settings = incoming.settings;
+    let current = state.settings.lock().clone();
+    settings.output_device = current.output_device;
+    settings.output_profiles = current.output_profiles;
+    settings.fx = settings.fx.clamped();
+    settings.retire_removed_sound_options();
+    settings.customization.sanitize();
+    state.jamendo.set_client_id(settings.jamendo_client_id.clone());
+    state.controller.set_crossfade(settings.crossfade);
+    state.controller.set_fx(settings.fx);
+    *state.settings.lock() = settings.clone();
+    settings::save(&state.settings_path, &settings)?;
+    let _ = app.emit("collection", collection.clone());
+    Ok(collection)
 }
 
 #[tauri::command]
@@ -1151,8 +1293,10 @@ pub fn run() {
             collection,
             export_collection,
             export_collection_data,
+            export_sync_snapshot,
             import_collection,
             import_collection_data,
+            import_sync_snapshot,
             toggle_like,
             toggle_favorite_artist,
             toggle_favorite_album,

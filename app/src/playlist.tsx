@@ -9,6 +9,7 @@ import { IconClose, IconEdit, IconHeart, IconImage, IconLink, IconMore, IconNote
 import { PlaylistArt, TrackList } from "./ui";
 import { t } from "./i18n";
 import { openAlbum, openArtist } from "./nav";
+import { userError } from "./error-message";
 
 type Common = { snap: Snapshot; onPlay: (tracks: Track[], index: number) => void };
 
@@ -116,8 +117,8 @@ export function PlaylistView(props: Common & { id: string; editing: boolean; onD
     try {
       const link = await createPlaylistShareLink(p.name, p.tracks);
       setShareUrl(link);
-    } catch {
-      notify(t.shareFailed, "error");
+    } catch (error) {
+      notify(userError(error), "error");
     } finally { setSharing(false); }
   };
   const copyShareUrl = async () => {

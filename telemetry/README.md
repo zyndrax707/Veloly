@@ -51,3 +51,18 @@ The counter cannot prove that a client is an authentic Veloly build: any public 
 Veloly does not offer user accounts, sign-in, password recovery, or public profiles. Playlist links remain available without an account: creating a link stores only the playlist name and track metadata in D1 (never local files or file paths). Anyone with the link can view the snapshot and import it in Veloly by pasting the link in **Import playlist**. The public share endpoint is rate-limited. Existing links created by older Veloly versions remain readable. Migration `0005_shared_playlists.sql` must already be applied for playlist links to work.
 
 The old account tables and records are intentionally left in D1 for now; this code no longer exposes account or profile routes. No remote account data is deleted automatically.
+
+## Accountless device sync
+
+Device sync is separate from public playlist sharing. It stores one AES-GCM-encrypted snapshot per sync group; the encryption key is generated and kept by Veloly on linked devices and is included only in a one-use, ten-minute pairing string. D1 stores the encrypted snapshot, a revision, and hashes of device/invitation secrets. The Worker cannot decrypt collection data.
+
+Before enabling sync, apply migration `0006_accountless_sync.sql` remotely and deploy this Worker:
+
+```powershell
+npx wrangler d1 migrations apply veloly-first-launch --remote
+npx wrangler deploy
+```
+
+Sync is manual. A revision check prevents stale devices from silently overwriting a newer cloud copy. When both local and cloud data changed, Veloly asks which copy to keep and creates a local recovery file before restoring cloud data. The current Worker accepts encrypted snapshots up to 900,000 characters; the app reports an error instead of truncating a larger snapshot.
+
+Audio files, file paths, audio output IDs, and folder selections are not uploaded. Local playlist entries are shared as metadata only and are matched back to local files on the receiving device when possible. A device without the file must add or relink it locally. Unlink removes one device credential; if it was the last linked device, the encrypted cloud copy is removed. **Delete sync group** immediately deletes the cloud snapshot and all device credentials while leaving each device's local data intact.

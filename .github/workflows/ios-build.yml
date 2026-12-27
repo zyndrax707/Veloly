@@ -3,6 +3,7 @@ name: Build iOS IPA
 on:
   push:
     branches: [main]
+    tags: [test]
     paths:
       - "app/**"
       - "crates/**"
@@ -72,7 +73,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Veloly-iOS-${{ github.run_number }}
+          name: Veloly-iOS-${{ github.ref_name }}-${{ github.run_number }}
           path: Veloly-*-ios.ipa
           if-no-files-found: error
           retention-days: 30

@@ -21,6 +21,7 @@ import { ThemesPanel } from "./theme-ui";
 import { clearCustomCss, customCss, setCustomCss } from "./themes";
 import { setDiscordPresenceEnabled } from "./discord-presence";
 import { AccessibilitySettingsPanel, HomeLayoutSettings } from "./settings-extras";
+import { SyncSettingsPanel } from "./sync-ui";
 
 /** Une ligne de réglage : intitulé, explication, et la commande à droite. */
 function Row(props: { title: string; hint?: string; children?: JSX.Element }) {
@@ -422,6 +423,11 @@ export function SettingsView(props: { onImport: () => void; onLibrary: () => voi
                   </button>
                 </div>
               </Row>
+            </section>
+
+            <section class="settings-group">
+              <h2 class="section-title">{t.syncTitle}</h2>
+              <SyncSettingsPanel />
             </section>
 
             <section class="settings-group">

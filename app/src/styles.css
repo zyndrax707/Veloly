@@ -872,6 +872,18 @@ html[data-vt="back"]::view-transition-new(page) { animation: blur-in-back 0.55s 
 .settings-page { max-width: 760px; }
 .settings-group { margin-top: 30px; }
 .settings-group .section-title { margin-bottom: 8px; }
+.device-sync-panel { padding: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
+.device-sync-hint { margin: 0 0 14px; }
+.device-sync-linked { margin: 0 0 14px; color: var(--text-2); }
+.device-sync-actions { margin: 12px 0; }
+.device-sync-label { display: block; margin-top: 18px; margin-bottom: 8px; font-size: 13px; font-weight: 650; }
+.device-sync-code { width: 100%; resize: vertical; font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.device-sync-conflict { display: grid; gap: 10px; margin-top: 16px; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); }
+.device-sync-conflict p { margin: 0; color: var(--text-2); font-size: 13px; }
+@media (max-width: 640px) {
+  .device-sync-panel { padding: 14px; }
+  .device-sync-actions { display: flex; flex-wrap: wrap; }
+}
 .settings-css { display: flex; flex-direction: column; gap: 10px; padding: 14px 18px 16px; background: var(--surface); border-radius: 6px; margin-top: 2px; }
 .settings-css-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .settings-css-head .setting-control { flex: none; }

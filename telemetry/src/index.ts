@@ -5,6 +5,8 @@ interface Env {
 }
 
 const RATE_WINDOW_SECONDS = 15 * 60;
+const SYNC_INVITE_SECONDS = 10 * 60;
+const SYNC_MAX_CIPHERTEXT_BYTES = 900_000;
 
 const allowedOrigins = new Set([
   "https://veloly-site.vercel.app",
@@ -134,6 +136,131 @@ async function rateLimit(env: Env, key: string, maxAttempts: number, now: number
   return (current?.attempts ?? maxAttempts + 1) <= maxAttempts;
 }
 
+function validSyncSecret(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
+}
+
+async function syncGroupForRequest(env: Env, request: Request): Promise<string | null> {
+  const token = request.headers.get("Authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
+  if (!token) return null;
+  const tokenHash = await hashInstallId(`sync-device:${token}`);
+  const device = await env.DB.prepare("SELECT sync_id FROM sync_devices WHERE token_hash = ?")
+    .bind(tokenHash).first<{ sync_id: string }>();
+  return device?.sync_id ?? null;
+}
+
+async function syncApi(request: Request, env: Env, url: URL, origin: string | null): Promise<Response | null> {
+  const now = Math.floor(Date.now() / 1000);
+
+  if (request.method === "POST" && url.pathname === "/v1/sync/groups") {
+    if (!await rateLimit(env, `sync-create:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`, 8, now)) return apiError("sync_rate_limited", 429, origin);
+    let body: Record<string, unknown> | null;
+    try { body = await readJson(request, 2_048); } catch { return apiError("request_too_large", 413, origin); }
+    const syncId = body?.syncId;
+    const token = body?.deviceToken;
+    if (typeof syncId !== "string" || !/^[a-f0-9]{32}$/.test(syncId) || !validSyncSecret(token)) return apiError("invalid_sync_request", 400, origin);
+    const tokenHash = await hashInstallId(`sync-device:${token}`);
+    try {
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO sync_groups (sync_id, ciphertext, revision, updated_at) VALUES (?, NULL, 0, ?)").bind(syncId, now),
+        env.DB.prepare("INSERT INTO sync_devices (token_hash, sync_id, created_at) VALUES (?, ?, ?)").bind(tokenHash, syncId, now),
+      ]);
+    } catch {
+      return apiError("sync_group_create_failed", 409, origin);
+    }
+    return responseJson({ created: true, revision: 0 }, 201, origin);
+  }
+
+  if (request.method === "POST" && url.pathname === "/v1/sync/invites") {
+    const syncId = await syncGroupForRequest(env, request);
+    if (!syncId) return apiError("sync_unauthorized", 401, origin);
+    if (!await rateLimit(env, `sync-invite:${syncId}`, 12, now)) return apiError("sync_rate_limited", 429, origin);
+    let body: Record<string, unknown> | null;
+    try { body = await readJson(request, 2_048); } catch { return apiError("request_too_large", 413, origin); }
+    if (!validSyncSecret(body?.inviteSecret)) return apiError("invalid_sync_request", 400, origin);
+    await env.DB.prepare("DELETE FROM sync_invites WHERE expires_at <= ? OR used_at IS NOT NULL").bind(now).run();
+    const inviteHash = await hashInstallId(`sync-invite:${body.inviteSecret}`);
+    await env.DB.prepare("INSERT INTO sync_invites (invite_hash, sync_id, expires_at, used_at) VALUES (?, ?, ?, NULL)")
+      .bind(inviteHash, syncId, now + SYNC_INVITE_SECONDS).run();
+    return responseJson({ expiresAt: now + SYNC_INVITE_SECONDS }, 201, origin);
+  }
+
+  if (request.method === "POST" && url.pathname === "/v1/sync/claim") {
+    if (!await rateLimit(env, `sync-claim:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`, 12, now)) return apiError("sync_rate_limited", 429, origin);
+    let body: Record<string, unknown> | null;
+    try { body = await readJson(request, 2_048); } catch { return apiError("request_too_large", 413, origin); }
+    const inviteSecret = body?.inviteSecret;
+    const token = body?.deviceToken;
+    const requestedSyncId = body?.syncId;
+    if (typeof requestedSyncId !== "string" || !/^[a-f0-9]{32}$/.test(requestedSyncId) || !validSyncSecret(inviteSecret) || !validSyncSecret(token)) return apiError("invalid_sync_request", 400, origin);
+    const inviteHash = await hashInstallId(`sync-invite:${inviteSecret}`);
+    const claimed = await env.DB.prepare("UPDATE sync_invites SET used_at = ? WHERE invite_hash = ? AND sync_id = ? AND used_at IS NULL AND expires_at > ? RETURNING sync_id")
+      .bind(now, inviteHash, requestedSyncId, now).first<{ sync_id: string }>();
+    if (!claimed) return apiError("sync_invite_invalid", 404, origin);
+    const tokenHash = await hashInstallId(`sync-device:${token}`);
+    await env.DB.prepare("INSERT INTO sync_devices (token_hash, sync_id, created_at) VALUES (?, ?, ?)")
+      .bind(tokenHash, claimed.sync_id, now).run();
+    const group = await env.DB.prepare("SELECT revision FROM sync_groups WHERE sync_id = ?")
+      .bind(claimed.sync_id).first<{ revision: number }>();
+    if (!group) return apiError("sync_group_missing", 404, origin);
+    return responseJson({ syncId: claimed.sync_id, revision: group.revision }, 200, origin);
+  }
+
+  if (request.method === "GET" && url.pathname === "/v1/sync/snapshot") {
+    const syncId = await syncGroupForRequest(env, request);
+    if (!syncId) return apiError("sync_unauthorized", 401, origin);
+    const group = await env.DB.prepare("SELECT ciphertext, revision, updated_at FROM sync_groups WHERE sync_id = ?")
+      .bind(syncId).first<{ ciphertext: string | null; revision: number; updated_at: number }>();
+    if (!group) return apiError("sync_group_missing", 404, origin);
+    return responseJson(group, 200, origin);
+  }
+
+  if (request.method === "POST" && url.pathname === "/v1/sync/unlink") {
+    const syncId = await syncGroupForRequest(env, request);
+    if (!syncId) return apiError("sync_unauthorized", 401, origin);
+    const token = request.headers.get("Authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
+    if (!token) return apiError("sync_unauthorized", 401, origin);
+    const tokenHash = await hashInstallId(`sync-device:${token}`);
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM sync_devices WHERE token_hash = ? AND sync_id = ?").bind(tokenHash, syncId),
+      env.DB.prepare("DELETE FROM sync_invites WHERE sync_id = ? AND NOT EXISTS (SELECT 1 FROM sync_devices WHERE sync_id = ?)").bind(syncId, syncId),
+      env.DB.prepare("DELETE FROM sync_groups WHERE sync_id = ? AND NOT EXISTS (SELECT 1 FROM sync_devices WHERE sync_id = ?)").bind(syncId, syncId),
+    ]);
+    return responseJson({ unlinked: true }, 200, origin);
+  }
+
+  if (request.method === "POST" && url.pathname === "/v1/sync/reset") {
+    const syncId = await syncGroupForRequest(env, request);
+    if (!syncId) return apiError("sync_unauthorized", 401, origin);
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM sync_invites WHERE sync_id = ?").bind(syncId),
+      env.DB.prepare("DELETE FROM sync_devices WHERE sync_id = ?").bind(syncId),
+      env.DB.prepare("DELETE FROM sync_groups WHERE sync_id = ?").bind(syncId),
+    ]);
+    return responseJson({ reset: true }, 200, origin);
+  }
+
+  if (request.method === "PUT" && url.pathname === "/v1/sync/snapshot") {
+    const syncId = await syncGroupForRequest(env, request);
+    if (!syncId) return apiError("sync_unauthorized", 401, origin);
+    let body: Record<string, unknown> | null;
+    try { body = await readJson(request, SYNC_MAX_CIPHERTEXT_BYTES + 4_096); } catch { return apiError("request_too_large", 413, origin); }
+    const ciphertext = body?.ciphertext;
+    const expectedRevision = body?.expectedRevision;
+    if (typeof ciphertext === "string" && ciphertext.length > SYNC_MAX_CIPHERTEXT_BYTES) return apiError("request_too_large", 413, origin);
+    if (typeof ciphertext !== "string" || ciphertext.length === 0 || !Number.isSafeInteger(expectedRevision) || (expectedRevision as number) < 0) return apiError("invalid_sync_request", 400, origin);
+    const result = await env.DB.prepare("UPDATE sync_groups SET ciphertext = ?, revision = revision + 1, updated_at = ? WHERE sync_id = ? AND revision = ?")
+      .bind(ciphertext, now, syncId, expectedRevision).run();
+    if ((result.meta.changes ?? 0) !== 1) {
+      const current = await env.DB.prepare("SELECT revision FROM sync_groups WHERE sync_id = ?").bind(syncId).first<{ revision: number }>();
+      return responseJson({ error: "sync_conflict", revision: current?.revision ?? null }, 409, origin);
+    }
+    return responseJson({ revision: (expectedRevision as number) + 1, updatedAt: now }, 200, origin);
+  }
+
+  return null;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -152,6 +279,15 @@ export default {
           Vary: "Origin",
         },
       });
+    }
+
+    if (url.pathname.startsWith("/v1/sync/")) {
+      try {
+        const syncResponse = await syncApi(request, env, url, origin);
+        if (syncResponse) return syncResponse;
+      } catch {
+        return apiError("sync_service_error", 503, origin);
+      }
     }
 
     if (request.method === "POST" && url.pathname === "/v1/shared-playlists") {

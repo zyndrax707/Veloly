@@ -31,6 +31,15 @@ pub struct Listen {
     pub secs: f64,
 }
 
+/// Portable listening journal payload used by encrypted cross-device sync.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListenLogData {
+    pub listens: Vec<Listen>,
+    pub skips: Vec<Listen>,
+    pub tracks: Vec<Track>,
+}
+
 /// Seuil au-delà duquel une écoute compte : 30 s, ou la moitié du morceau s'il est court.
 pub fn threshold(duration: Option<f64>) -> f64 {
     match duration {
@@ -196,6 +205,46 @@ impl ListenLog {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Copies the journal into a serializable value. Callers must remove device-local file paths
+    /// before sending the value outside this install.
+    pub fn export_data(&self) -> ListenLogData {
+        let data = self.data.lock();
+        let mut tracks: Vec<Track> = data.tracks.values().cloned().collect();
+        tracks.sort_by(|left, right| left.id.cmp(&right.id));
+        ListenLogData {
+            listens: data.listens.clone(),
+            skips: data.skips.clone(),
+            tracks,
+        }
+    }
+
+    /// Replaces the journal atomically after validating references and durations.
+    pub fn replace_data(&self, replacement: ListenLogData) -> Result<()> {
+        let tracks: HashMap<String, Track> = replacement.tracks.into_iter()
+            .filter(|track| !track.id.is_empty())
+            .map(|track| (track.id.clone(), track))
+            .collect();
+        let mut listens: Vec<Listen> = replacement.listens.into_iter()
+            .filter(|listen| tracks.contains_key(&listen.id) && listen.secs.is_finite() && listen.secs >= 0.0)
+            .collect();
+        let mut skips: Vec<Listen> = replacement.skips.into_iter()
+            .filter(|listen| tracks.contains_key(&listen.id) && listen.secs.is_finite() && listen.secs >= 0.0)
+            .collect();
+        listens.sort_by_key(|listen| listen.at);
+        skips.sort_by_key(|listen| listen.at);
+
+        let mut out = String::new();
+        for track in tracks.values() { out += &line(&Line::Track(track.clone()))?; }
+        for listen in &listens { out += &line(&Line::Listen(listen.clone()))?; }
+        for skip in &skips { out += &line(&Line::Skip(skip.clone()))?; }
+        if let Some(dir) = self.path.parent() { fs::create_dir_all(dir)?; }
+        let tmp = self.path.with_extension("jsonl.tmp");
+        fs::write(&tmp, out)?;
+        fs::rename(tmp, &self.path)?;
+        *self.data.lock() = LogData { listens, skips, tracks, broken_end: false };
+        Ok(())
     }
 
     /// Ajoute une écoute à la fin du journal (et la description du morceau, si elle est nouvelle

@@ -13,6 +13,7 @@
       "identifier": "opener:allow-open-url",
       "allow": [
         { "url": "https://github.com/zyndrax707/Veloly/releases/**" },
+        { "url": "https://ko-fi.com/W0S12CUS0Q" },
         { "url": "sidestore://source?url=*" }
       ]
     }
