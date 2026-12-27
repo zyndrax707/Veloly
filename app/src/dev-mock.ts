@@ -532,6 +532,30 @@ const handlers: Record<string, (args: any) => unknown> = {
   },
   track_artists: ({ track }) => track.artists ?? [{ name: track.artist }],
   ytdlp_status: () => ({ state: "ready" }),
+  list_downloads: () => [],
+  downloads_folder: () => "Veloly/Downloads",
+  sync_downloaded_playlist: () => structuredClone(coll),
+  download_track: ({ track }) => {
+    const local: Track = {
+      ...track,
+      id: `local:Veloly/Downloads/${track.artist} - ${track.title}.m4a`,
+      source: "local",
+      hasCover: !!track.artwork,
+      location: { kind: "file", path: `Veloly/Downloads/${track.artist} - ${track.title}.m4a` },
+    };
+    let pl = coll.playlists.find((p) => p.id === "system-downloaded-music");
+    if (!pl) {
+      pl = { id: "system-downloaded-music", name: "Downloaded Music", tracks: [], created: Date.now(), system: true };
+      coll.playlists.unshift(pl);
+    }
+    if (!pl.tracks.some((t) => t.id === local.id)) pl.tracks.push(local);
+    return {
+      entry: { trackId: track.id, path: `Veloly/Downloads/${track.artist} - ${track.title}.m4a` },
+      track: local,
+      collection: structuredClone(coll),
+    };
+  },
+  remove_download: () => true,
 };
 
 (window as any).__TAURI_INTERNALS__ = {

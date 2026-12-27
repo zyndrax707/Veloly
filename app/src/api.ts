@@ -137,6 +137,19 @@ export interface AudioImportReport {
   failed: number;
 }
 
+export const DOWNLOADED_PLAYLIST_ID = "system-downloaded-music";
+
+export interface DownloadedEntry {
+  trackId: string;
+  path: string;
+}
+
+export interface DownloadResult {
+  entry: DownloadedEntry;
+  track: Track;
+  collection: Collection;
+}
+
 /** Morceau de la file d'attente : `key` le désigne même si la file bouge. */
 export interface QueueItem {
   key: number;
@@ -190,6 +203,8 @@ export interface Playlist {
   created: number;
   /** Image choisie (https ou data:) ; sinon, mosaïque des pochettes. */
   cover?: string | null;
+  /** Playlist système gérée automatiquement par Veloly. */
+  system?: boolean;
 }
 
 /** Un morceau écouté, et quand (millisecondes depuis 1970). */
@@ -388,6 +403,13 @@ export const api = {
   importAudioFiles: (paths: string[]) => invoke<AudioImportReport>("import_audio_files", { paths }),
   removeFolder: (path: string) => invoke<number>("remove_folder", { path }),
   rescan: () => invoke<number>("rescan"),
+  downloadTrack: (track: Track) => invoke<DownloadResult>("download_track", { track }),
+  listDownloads: () => invoke<DownloadedEntry[]>("list_downloads"),
+  removeDownload: (trackId: string) => invoke<boolean>("remove_download", { trackId }),
+  downloadsFolder: () => invoke<string>("downloads_folder"),
+  syncDownloadedPlaylist: () => invoke<Collection>("sync_downloaded_playlist"),
+  onDownloads: (cb: (entries: DownloadedEntry[]) => void): Promise<UnlistenFn> =>
+    listen<DownloadedEntry[]>("downloads", (e) => cb(e.payload)),
   search: (query: string, source?: string) => invoke<Track[]>("search", { query, source: source ?? null }),
   featured: (source: string) => invoke<Track[]>("featured", { source }),
   /** Sections de Découvrir, tout de suite (cache) ; les sections recalculées arrivent par `onDiscoverSection`. */

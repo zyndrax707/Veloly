@@ -2,7 +2,7 @@
 // composant peut liker un morceau ou l'ajouter à une playlist ; le cœur Rust enregistre et
 // renvoie la collection à jour, qui remplace celle-ci d'un bloc.
 import { createMemo, createSignal } from "solid-js";
-import { api, type Collection, type FavoriteAlbum, type FavoriteArtist, type Playlist, type Track } from "./api";
+import { api, DOWNLOADED_PLAYLIST_ID, type Collection, type FavoriteAlbum, type FavoriteArtist, type Playlist, type Track } from "./api";
 import { fetchSharedPlaylist } from "./playlist-share";
 import { t } from "./i18n";
 import { offlineMode } from "./offline-mode";
@@ -17,7 +17,7 @@ export { collection };
  * donc l'objet déjà connu de chaque morceau (même identifiant) : seul ce qui change bouge.
  */
 let known = new Map<string, Track>();
-function setCollection(c: Collection) {
+export function setCollection(c: Collection) {
   const next = new Map<string, Track>();
   const keep = (t: Track) => {
     const prev = known.get(t.id);
@@ -45,8 +45,19 @@ export const isLiked = (t: Track | null | undefined) => !!t && likedIds().has(t.
 export const playlistById = (id: string | null | undefined): Playlist | undefined =>
   collection().playlists.find((p) => p.id === id);
 
+export const isDownloadedPlaylist = (p: Playlist | string | null | undefined) =>
+  typeof p === "string" ? p === DOWNLOADED_PLAYLIST_ID : !!p && (p.id === DOWNLOADED_PLAYLIST_ID || !!p.system);
+
 // ---------- Notifications ----------
-export type Toast = { text: string; kind: "info" | "error"; at: number };
+export type ToastAction = { label: string; onClick: () => void };
+export type Toast = {
+  text: string;
+  title?: string;
+  cover?: string | null;
+  action?: ToastAction;
+  kind: "info" | "error";
+  at: number;
+};
 const [toast, setToast] = createSignal<Toast | null>(null);
 export { toast };
 let toastTimer: number | undefined;
@@ -54,6 +65,11 @@ export function notify(text: string, kind: Toast["kind"] = "info") {
   setToast({ text, kind, at: performance.now() });
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => setToast(null), kind === "error" ? 5000 : 2600);
+}
+export function notifyRich(opts: Omit<Toast, "at">, durationMs = 5600) {
+  setToast({ ...opts, at: performance.now() });
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => setToast(null), durationMs);
 }
 export const dismissToast = () => setToast(null);
 const fail = (e: unknown) => notify(userError(e), "error");
@@ -194,6 +210,7 @@ export async function createPlaylist(name = "", tracks: Track[] = []): Promise<s
 export const renamePlaylist = (id: string, name: string) => apply(api.renamePlaylist(id, name));
 export const deletePlaylist = (id: string) => apply(api.deletePlaylist(id));
 export const setPlaylistCover = (id: string, cover: string | null) => apply(api.setPlaylistCover(id, cover));
+export const syncDownloadedPlaylist = () => apply(api.syncDownloadedPlaylist());
 
 /** Lit une image choisie par l'utilisateur, recadrée au carré et réduite (600 px, JPEG) :
  *  elle est enregistrée telle quelle dans la collection. */

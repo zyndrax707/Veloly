@@ -1046,7 +1046,7 @@ async fn reseek<S: Source + Send + 'static>(decoder: S, started: f64, start: Opt
         .map_err(|e| Error::Other(e.to_string()))
 }
 
-fn decode_file(path: &Path) -> Result<Decoder<BufReader<File>>> {
+pub(crate) fn decode_file(path: &Path) -> Result<Decoder<BufReader<File>>> {
     let file = File::open(path)?;
     let len = file.metadata()?.len();
     let mut b = Decoder::builder()

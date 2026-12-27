@@ -2,6 +2,15 @@
 
 What's new in Veloly, version by version. The latest is at the top.
 
+## 0.5.1 — 2026-12-27
+
+### New
+
+- Download songs 100% locally for offline playback, with embedded metadata and cover art (uses local `yt-dlp` on desktop when available, or direct native HTTPS range streaming on desktop and mobile).
+- Automatically manage a **Downloaded Music** system playlist containing only locally stored tracks, kept in sync across restarts without duplicates.
+- Show a rich offline-ready notification with cover art and a direct button to open **Downloaded Music**.
+- Add automatic device sync polling while Veloly is open, keeping linked devices up to date within seconds.
+
 ## 0.5.0 — 2026-12-27
 
 ### New

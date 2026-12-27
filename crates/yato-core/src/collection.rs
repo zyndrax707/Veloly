@@ -53,6 +53,13 @@ pub struct ViewedPage {
     pub at: u64,
 }
 
+pub const DOWNLOADED_PLAYLIST_ID: &str = "system-downloaded-music";
+pub const DOWNLOADED_PLAYLIST_NAME: &str = "Downloaded Music";
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Playlist {
@@ -66,6 +73,9 @@ pub struct Playlist {
     /// Image choisie (adresse https ou image `data:`) ; sinon, mosaïque des pochettes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover: Option<String>,
+    /// Playlist système gérée automatiquement par Veloly (ex. `Downloaded Music`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub system: bool,
 }
 
 /// Taille maximale d'une image de playlist enregistrée (l'interface la réduit avant).
@@ -202,14 +212,109 @@ impl Collection {
     pub fn create_playlist(&self, name: String, tracks: Vec<Track>) -> Result<CollectionData> {
         self.update(|d| {
             let name = clean_name(&name, d.playlists.len());
-            let mut p = Playlist { id: new_id(), name, tracks: Vec::new(), created: now_ms(), cover: None };
+            let mut p = Playlist { id: new_id(), name, tracks: Vec::new(), created: now_ms(), cover: None, system: false };
             push_unique(&mut p.tracks, tracks);
             d.playlists.push(p);
             Ok(())
         })
     }
 
+    /// Synchronise la playlist système `Downloaded Music` avec les vrais fichiers locaux sur disque.
+    /// - La crée automatiquement si elle n'existe pas, sans jamais la dupliquer.
+    /// - Ne conserve que les morceaux réellement présents sur l'appareil (`Location::File`).
+    /// - Préserve l'ordre existant, évite tout doublon (par chemin ou identifiant).
+    /// - N'écrit sur disque que si la playlist a réellement changé.
+    pub fn sync_downloaded_playlist(&self, downloaded_tracks: Vec<Track>) -> Result<CollectionData> {
+        let mut data = self.data.lock();
+        let mut next = data.clone();
+
+        // Ne garder que les fichiers réellement présents sur l'appareil, sans doublons.
+        let mut valid_by_path: std::collections::HashMap<PathBuf, Track> = std::collections::HashMap::new();
+        let mut ordered_valid: Vec<(PathBuf, Track)> = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        for mut track in downloaded_tracks {
+            let crate::Location::File { ref path } = track.location else {
+                continue;
+            };
+            if !path.is_file() {
+                continue;
+            }
+            let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            if valid_by_path.contains_key(&key) || !seen_ids.insert(track.id.clone()) {
+                continue;
+            }
+            // Les morceaux téléchargés doivent rester 100 % hors ligne (pas d'URL distante requise).
+            if track.has_cover {
+                track.artwork = None;
+            }
+            valid_by_path.insert(key.clone(), track.clone());
+            ordered_valid.push((key, track));
+        }
+
+        // Récupérer l'éventuelle playlist existante et supprimer tout doublon d'ID.
+        let mut existing: Option<Playlist> = None;
+        let mut existing_index: Option<usize> = None;
+        let mut deduped = Vec::with_capacity(next.playlists.len());
+        for p in next.playlists.into_iter() {
+            if p.id == DOWNLOADED_PLAYLIST_ID {
+                if existing.is_none() {
+                    existing_index = Some(deduped.len());
+                    existing = Some(p);
+                }
+            } else {
+                deduped.push(p);
+            }
+        }
+
+        let mut merged_tracks: Vec<Track> = Vec::new();
+        let mut placed_paths = std::collections::HashSet::new();
+        let created = existing.as_ref().map_or_else(now_ms, |p| p.created);
+        let cover = existing.as_ref().and_then(|p| p.cover.clone());
+
+        if let Some(prev) = existing {
+            for t in prev.tracks {
+                let crate::Location::File { ref path } = t.location else {
+                    continue;
+                };
+                let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+                if let Some(fresh) = valid_by_path.get(&key) {
+                    if placed_paths.insert(key) {
+                        merged_tracks.push(fresh.clone());
+                    }
+                }
+            }
+        }
+
+        for (key, track) in ordered_valid {
+            if placed_paths.insert(key) {
+                merged_tracks.push(track);
+            }
+        }
+
+        let synced = Playlist {
+            id: DOWNLOADED_PLAYLIST_ID.to_owned(),
+            name: DOWNLOADED_PLAYLIST_NAME.to_owned(),
+            tracks: merged_tracks,
+            created,
+            cover,
+            system: true,
+        };
+
+        let insert_at = existing_index.unwrap_or(0).min(deduped.len());
+        deduped.insert(insert_at, synced);
+        next.playlists = deduped;
+
+        if next != *data {
+            save_json(&self.path, &next)?;
+            *data = next;
+        }
+        Ok(data.clone())
+    }
+
     pub fn rename_playlist(&self, id: &str, name: String) -> Result<CollectionData> {
+        if id == DOWNLOADED_PLAYLIST_ID {
+            return Err(Error::Other("The Downloaded Music system playlist cannot be renamed".into()));
+        }
         self.update(|d| {
             let i = index_of(d, id)?;
             d.playlists[i].name = clean_name(&name, i);
@@ -245,6 +350,9 @@ impl Collection {
 
     /// Ajoute les morceaux à la fin. Les occurrences répétées sont conservées.
     pub fn add_to_playlist(&self, id: &str, tracks: Vec<Track>) -> Result<CollectionData> {
+        if id == DOWNLOADED_PLAYLIST_ID {
+            return Err(Error::Other("Download songs to add them to Downloaded Music".into()));
+        }
         self.update(|d| {
             let i = index_of(d, id)?;
             d.playlists[i].tracks.extend(tracks);
@@ -392,6 +500,72 @@ mod tests {
         assert!(c.clear_history().unwrap().history.is_empty());
         c.delete_playlist(&id).unwrap();
         assert!(Collection::load(&path).get().playlists.is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn downloaded_music_playlist_is_unique_local_and_rebuilds() {
+        let dir = std::env::temp_dir().join(format!("yato-dl-pl-{}", new_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("collection.json");
+        let file1 = dir.join("song1.m4a");
+        let file2 = dir.join("song2.m4a");
+        fs::write(&file1, b"audio1").unwrap();
+        fs::write(&file2, b"audio2").unwrap();
+
+        let local = |p: &Path, id: &str, title: &str| Track {
+            id: id.into(),
+            source: "local".into(),
+            title: title.into(),
+            artist: "Offline Artist".into(),
+            album: Some("Offline Album".into()),
+            album_id: None,
+            duration: Some(123.0),
+            track_number: None,
+            disc_number: None,
+            artwork: Some("https://example.com/remote.jpg".into()),
+            has_cover: true,
+            location: Location::File { path: p.to_path_buf() },
+            artists: Vec::new(),
+            explicit: None,
+            download_allowed: None,
+            license_url: None,
+        };
+
+        let c = Collection::load(&path);
+        // Crée automatiquement, ignore les morceaux distants et dédoublonne.
+        let t1 = local(&file1, "local:1", "Song 1");
+        let t2 = local(&file2, "local:2", "Song 2");
+        let d = c.sync_downloaded_playlist(vec![track("remote:1"), t1.clone(), t1.clone()]).unwrap();
+        assert_eq!(d.playlists.iter().filter(|p| p.id == DOWNLOADED_PLAYLIST_ID).count(), 1);
+        let pl = d.playlists.iter().find(|p| p.id == DOWNLOADED_PLAYLIST_ID).unwrap();
+        assert_eq!(pl.name, DOWNLOADED_PLAYLIST_NAME);
+        assert!(pl.system);
+        assert_eq!(pl.tracks.len(), 1);
+        assert!(pl.tracks[0].artwork.is_none()); // pochette locale servie hors ligne
+
+        // Refuser rename et add_to_playlist manuel.
+        assert!(c.rename_playlist(DOWNLOADED_PLAYLIST_ID, "Other".into()).is_err());
+        assert!(c.add_to_playlist(DOWNLOADED_PLAYLIST_ID, vec![track("remote:2")]).is_err());
+
+        // Ajout d'un second morceau : ordre conservé, pas de doublon.
+        let d = c.sync_downloaded_playlist(vec![t2.clone(), t1.clone()]).unwrap();
+        let pl = d.playlists.iter().find(|p| p.id == DOWNLOADED_PLAYLIST_ID).unwrap();
+        assert_eq!(pl.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Song 1", "Song 2"]);
+
+        // Suppression de la playlist : ne supprime PAS les fichiers audio, et se reconstruit proprement.
+        c.delete_playlist(DOWNLOADED_PLAYLIST_ID).unwrap();
+        assert!(file1.is_file() && file2.is_file());
+        let d = Collection::load(&path).sync_downloaded_playlist(vec![t1.clone(), t2.clone()]).unwrap();
+        assert_eq!(d.playlists.iter().filter(|p| p.id == DOWNLOADED_PLAYLIST_ID).count(), 1);
+        assert_eq!(d.playlists[0].tracks.len(), 2);
+
+        // Si un fichier est supprimé du disque, il est automatiquement retiré.
+        fs::remove_file(&file1).unwrap();
+        let d = c.sync_downloaded_playlist(vec![t1, t2]).unwrap();
+        let pl = d.playlists.iter().find(|p| p.id == DOWNLOADED_PLAYLIST_ID).unwrap();
+        assert_eq!(pl.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Song 2"]);
+
         let _ = fs::remove_dir_all(dir);
     }
 

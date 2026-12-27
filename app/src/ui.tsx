@@ -2,11 +2,12 @@
 import { createEffect, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { albumRefOf, api, artistsOf, coverUrl, formatTime, type ArtistRef, type Snapshot, type Track, type YtDlpStatus } from "./api";
 import { openAlbum, openArtist } from "./nav";
-import { IconBack, IconForward, IconGrip, IconHeart, IconMore, IconNote, IconPlay, IconPlayNext, IconPlaylist, IconPlus, IconQueue } from "./icons";
+import { IconBack, IconCheck, IconDownload, IconForward, IconGrip, IconHeart, IconMore, IconNote, IconPlay, IconPlayNext, IconPlaylist, IconPlus, IconQueue } from "./icons";
+import { canDownload, downloadTrack, isDownloaded, isDownloading, isLocalTrack, removeDownloadedTrack } from "./downloads";
 import { t as tr } from "./i18n";
 import { isMobile } from "./mobile";
 import {
-  addToPlaylist, closeTrackMenu, collection, createPlaylist, enqueue, isLiked, notify, openTrackMenu, playlistById, playlistCovers,
+  addToPlaylist, closeTrackMenu, collection, createPlaylist, enqueue, isDownloadedPlaylist, isLiked, notify, openTrackMenu, playlistById, playlistCovers,
   removeFromPlaylist, toggleLike, trackMenu, type TrackMenu,
 } from "./collection";
 
@@ -284,6 +285,9 @@ export function TrackList(props: {
                   <AlbumLink track={t} />
                 </div>
               </Show>
+              <div class="row-download-slot">
+                <DownloadButton track={t} class="row-download" />
+              </div>
               <LikeButton track={t} class="row-like" />
               <div class="row-time">{formatTime(t.duration)}</div>
               <button class="row-more" title={tr.moreOptions} onClick={(e) => openTrackMenu(e, [t], props.playlist, props.sourceIndex?.(i()) ?? i())} onDblClick={(e) => e.stopPropagation()}>
@@ -404,6 +408,50 @@ export function YtDlpBadge(props: { status: YtDlpStatus }) {
   );
 }
 
+/** Téléchargement 100 % local pour écoute hors ligne. */
+export function DownloadButton(props: { track: Track | null | undefined; class?: string; size?: number }) {
+  const local = () => isLocalTrack(props.track);
+  const downloaded = () => isDownloaded(props.track);
+  const busy = () => isDownloading(props.track);
+  const allowed = () => canDownload(props.track);
+  const label = () => {
+    if (local()) return tr.localTrackReady;
+    if (busy()) return tr.downloading;
+    if (downloaded()) return tr.removeDownload;
+    return tr.downloadOffline;
+  };
+  return (
+    <Show when={props.track && (allowed() || downloaded())}>
+      <button
+        classList={{
+          "download-btn": true,
+          downloaded: downloaded(),
+          downloading: busy(),
+          local: local(),
+          [props.class ?? ""]: !!props.class,
+        }}
+        title={label()}
+        aria-label={label()}
+        aria-busy={busy()}
+        aria-pressed={downloaded()}
+        disabled={local() || busy()}
+        onClick={(e) => {
+          e.stopPropagation();
+          const t = props.track;
+          if (!t || local() || busy()) return;
+          if (downloaded()) void removeDownloadedTrack(t);
+          else void downloadTrack(t);
+        }}
+        onDblClick={(e) => e.stopPropagation()}
+      >
+        <Show when={downloaded()} fallback={<IconDownload size={props.size ?? 16} />}>
+          <IconCheck size={props.size ?? 16} />
+        </Show>
+      </button>
+    </Show>
+  );
+}
+
 /** Cœur : like / retire le like. Plein et coloré quand le morceau est liké. */
 export function LikeButton(props: { track: Track | null | undefined; class?: string; size?: number }) {
   const liked = () => isLiked(props.track);
@@ -426,6 +474,7 @@ export function LikeButton(props: { track: Track | null | undefined; class?: str
 
 /** Image d'une playlist : mosaïque de 4 pochettes, une seule, ou une icône. */
 export function PlaylistArt(props: { id?: string; liked?: boolean; class?: string }) {
+  const isDl = () => isDownloadedPlaylist(props.id);
   const covers = () => {
     if (props.liked) return [];
     const p = playlistById(props.id);
@@ -433,9 +482,9 @@ export function PlaylistArt(props: { id?: string; liked?: boolean; class?: strin
     return p ? playlistCovers(p, coverUrl) : [];
   };
   return (
-    <div classList={{ "pl-art": true, liked: !!props.liked, mosaic: covers().length >= 4, [props.class ?? ""]: !!props.class }}>
+    <div classList={{ "pl-art": true, liked: !!props.liked, downloaded: isDl() && covers().length === 0, mosaic: covers().length >= 4, [props.class ?? ""]: !!props.class }}>
       <Show when={!props.liked} fallback={<IconHeart filled size={22} />}>
-        <Show when={covers().length > 0} fallback={<IconPlaylist />}>
+        <Show when={covers().length > 0} fallback={isDl() ? <IconDownload size={22} /> : <IconPlaylist />}>
           <For each={covers().length >= 4 ? covers() : covers().slice(0, 1)}>{(u) => <img src={u} alt="" loading="lazy" />}</For>
         </Show>
       </Show>
@@ -481,7 +530,7 @@ export function TrackMenuHost(props: { onOpenPlaylist: (id: string) => void }) {
     <Show when={trackMenu()}>
       {(m) => {
         const single = () => (m().tracks.length === 1 ? m().tracks[0] : null);
-        const targets = () => collection().playlists.filter((p) => p.id !== m().playlist);
+        const targets = () => collection().playlists.filter((p) => p.id !== m().playlist && !isDownloadedPlaylist(p));
         return (
           <div class="menu-layer" onMouseDown={closeTrackMenu} onContextMenu={(e) => (e.preventDefault(), closeTrackMenu())}>
             <div
@@ -507,6 +556,23 @@ export function TrackMenuHost(props: { onOpenPlaylist: (id: string) => void }) {
                     <button class="menu-item" role="menuitem" onClick={act((m) => toggleLike(m.tracks[0]))}>
                       <IconHeart filled={isLiked(t())} /> {isLiked(t()) ? tr.removeFromLiked : tr.addToLiked}
                     </button>
+                    <Show when={canDownload(t()) || (!isLocalTrack(t()) && isDownloaded(t()))}>
+                      <button
+                        class="menu-item"
+                        role="menuitem"
+                        disabled={isDownloading(t())}
+                        onClick={act((m) => {
+                          const track = m.tracks[0];
+                          if (isDownloaded(track)) void removeDownloadedTrack(track);
+                          else void downloadTrack(track);
+                        })}
+                      >
+                        <Show when={isDownloaded(t())} fallback={<IconDownload size={18} />}>
+                          <IconCheck size={18} />
+                        </Show>
+                        {isDownloading(t()) ? tr.downloading : isDownloaded(t()) ? tr.removeDownload : tr.downloadOffline}
+                      </button>
+                    </Show>
                   </>
                 )}
               </Show>
@@ -516,7 +582,7 @@ export function TrackMenuHost(props: { onOpenPlaylist: (id: string) => void }) {
               <button class="menu-item" role="menuitem" onClick={act((m) => enqueue(m.tracks, false))}>
                 <IconQueue /> {tr.addToQueue}
               </button>
-              <Show when={m().playlist && single()}>
+              <Show when={m().playlist && !isDownloadedPlaylist(m().playlist) && single()}>
                 <button class="menu-item" role="menuitem" onClick={act((m) => removeFromPlaylist(m.playlist!, m.playlistIndex ?? 0))}>
                   <IconPlaylist size={18} /> {tr.removeFromThisPlaylist}
                 </button>

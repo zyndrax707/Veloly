@@ -7,8 +7,8 @@ import { userError } from "./error-message";
 import { t } from "./i18n";
 import {
   approvePairRequest, createPairingCode, createSyncGroup, denyPairRequest, keepCloud, keepThisDevice,
-  pairingStatus, pendingPairRequests, requestPairing, resetSyncGroup, syncCredentials, syncNow,
-  unlinkSyncGroup, type JoinRequest, type PairRequest, type PairingCode, type SyncResult,
+  holdSyncConflict, pairingStatus, pendingPairRequests, requestPairing, resetSyncGroup, syncCredentials, syncNow,
+  onAutoSyncConflict, unlinkSyncGroup, type JoinRequest, type PairRequest, type PairingCode, type SyncResult,
 } from "./sync";
 
 export function SyncSettingsPanel() {
@@ -27,6 +27,9 @@ export function SyncSettingsPanel() {
   let countdownTimer: number | undefined;
   let requestTimer: number | undefined;
   let joinTimer: number | undefined;
+
+  const stopConflictListener = onAutoSyncConflict(setConflict);
+  onCleanup(stopConflictListener);
 
   createEffect(() => {
     const active = pair();
@@ -127,7 +130,7 @@ export function SyncSettingsPanel() {
     if (result.state === "pushed") notify(t.syncPushed);
     else if (result.state === "pulled") notify(t.syncPulled);
     else if (result.state === "current") notify(t.syncCurrent);
-    else setConflict(result);
+    else { holdSyncConflict(result); setConflict(result); }
   });
   const keepLocal = () => {
     const current = conflict();
@@ -164,6 +167,7 @@ export function SyncSettingsPanel() {
       </Show>
       <Show when={linked()}>
         <p class="device-sync-linked">{t.syncLinked}</p>
+        <p class="setting-hint device-sync-hint">{t.syncAutoHint}</p>
         <div class="actions device-sync-actions">
           <button class="primary" disabled={busy()} onClick={sync}>{busy() ? t.syncWorking : t.syncNow}</button>
           <button class="ghost" disabled={busy()} onClick={pair() ? stopPairing : beginPairing}>{pair() ? t.syncHideQr : t.syncInvite}</button>

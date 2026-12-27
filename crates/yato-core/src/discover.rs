@@ -917,7 +917,7 @@ mod tests {
         let tracks = library(&[skipped.clone()]);
         let coll = CollectionData {
             liked: vec![liked.clone()],
-            playlists: vec![Playlist { id: "pl".into(), name: "x".into(), tracks: vec![in_pl.clone()], created: 0, cover: None }],
+            playlists: vec![Playlist { id: "pl".into(), name: "x".into(), tracks: vec![in_pl.clone()], created: 0, cover: None, system: false }],
             history: Vec::new(),
             favorite_artists: Vec::new(),
             favorite_albums: Vec::new(),

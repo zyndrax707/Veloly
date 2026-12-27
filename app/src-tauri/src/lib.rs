@@ -18,9 +18,11 @@ use std::{
 };
 
 use yato_core::{
-    ArtistRef, Collection, CollectionData, FavoriteAlbum, FavoriteArtist, Controller, Error, ListenLog, ListenLogData, ListenTracker, Period, RecentSearches, Repeat, Session,
+    ArtistRef, Collection, CollectionData, FavoriteAlbum, FavoriteArtist, Controller, Error, ListenLog, ListenLogData, ListenTracker, MusicSource, Period, RecentSearches, Repeat, Session,
     Location, Snapshot, SourceInfo, SourceRegistry, Stats, Track,
+    collection::DOWNLOADED_PLAYLIST_ID,
     discover::{self, Discover, Section},
+    downloader::{self, DownloadedEntry},
     lyrics::{Lyrics, LyricsClient},
     sources::{
         DeezerSource, LocalLibrary, YouTubeMusicSource,
@@ -62,6 +64,11 @@ struct AppState {
     settings_path: PathBuf,
     /// Écoute en cours, gardée pour le prochain lancement.
     session_path: PathBuf,
+    /// Téléchargements 100 % locaux pour écoute hors ligne.
+    downloads_dir: PathBuf,
+    downloads_path: PathBuf,
+    downloads: Mutex<Vec<DownloadedEntry>>,
+    downloading: Mutex<HashSet<String>>,
 }
 
 #[derive(serde::Serialize)]
@@ -115,6 +122,8 @@ fn strip_local_artwork(artwork: &mut Option<String>) {
 }
 
 fn portable_collection(mut collection: CollectionData) -> CollectionData {
+    // La playlist système Downloaded Music référence exclusivement des fichiers locaux de cet appareil.
+    collection.playlists.retain(|playlist| playlist.id != DOWNLOADED_PLAYLIST_ID);
     for track in &mut collection.liked { *track = portable_track(track); }
     for playlist in &mut collection.playlists {
         for track in &mut playlist.tracks { *track = portable_track(track); }
@@ -355,6 +364,206 @@ async fn rescan(state: State<'_, AppState>) -> Res<usize> {
     with_library(&state, |lib| lib.rescan()).await
 }
 
+// ---------- Téléchargements 100 % locaux ----------
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadResult {
+    entry: DownloadedEntry,
+    track: Track,
+    collection: CollectionData,
+}
+
+fn prune_downloads(entries: &mut Vec<DownloadedEntry>) -> bool {
+    let before = entries.len();
+    entries.retain(|entry| entry.path.is_file());
+    entries.len() != before
+}
+
+fn read_downloaded_tracks(entries: &[DownloadedEntry]) -> Vec<Track> {
+    let mut tracks = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if !entry.path.is_file() {
+            continue;
+        }
+        if let Some(track) = yato_core::sources::local::read_track(&entry.path) {
+            tracks.push(track);
+        }
+    }
+    tracks
+}
+
+fn reconcile_downloaded_playlist(state: &AppState) -> Res<CollectionData> {
+    let entries = {
+        let mut list = state.downloads.lock();
+        if prune_downloads(&mut list) {
+            let _ = settings::save(&state.downloads_path, &*list);
+        }
+        list.clone()
+    };
+    let tracks = read_downloaded_tracks(&entries);
+    state.collection.sync_downloaded_playlist(tracks)
+}
+
+#[tauri::command]
+fn sync_downloaded_playlist(app: tauri::AppHandle, state: State<'_, AppState>) -> Res<CollectionData> {
+    let collection = reconcile_downloaded_playlist(&state)?;
+    let _ = app.emit("collection", &collection);
+    Ok(collection)
+}
+
+#[tauri::command]
+fn list_downloads(state: State<'_, AppState>) -> Vec<DownloadedEntry> {
+    let mut list = state.downloads.lock();
+    if prune_downloads(&mut list) {
+        let _ = settings::save(&state.downloads_path, &*list);
+    }
+    list.clone()
+}
+
+#[tauri::command]
+fn downloads_folder(state: State<'_, AppState>) -> PathBuf {
+    state.downloads_dir.clone()
+}
+
+#[tauri::command]
+async fn download_track(app: tauri::AppHandle, state: State<'_, AppState>, track: Track) -> Res<DownloadResult> {
+    if track.source == "local" || matches!(track.location, Location::File { .. }) {
+        return Err(Error::Other("This track is already local".into()));
+    }
+
+    // Si déjà téléchargé et encore présent sur disque, on resynchronise la playlist et on renvoie l'entrée.
+    {
+        let existing = {
+            let mut list = state.downloads.lock();
+            if prune_downloads(&mut list) {
+                let _ = settings::save(&state.downloads_path, &*list);
+            }
+            list.iter().find(|e| e.track_id == track.id).cloned()
+        };
+        if let Some(entry) = existing {
+            let collection = reconcile_downloaded_playlist(&state)?;
+            let local_track = yato_core::sources::local::read_track(&entry.path)
+                .ok_or_else(|| Error::Other("Downloaded file could not be read".into()))?;
+            let _ = app.emit("collection", &collection);
+            return Ok(DownloadResult { entry, track: local_track, collection });
+        }
+    }
+
+    // Anti-doublon si l'utilisateur clique deux fois rapidement.
+    if !state.downloading.lock().insert(track.id.clone()) {
+        return Err(Error::Other("Download already in progress".into()));
+    }
+    struct InflightGuard<'a>(&'a Mutex<HashSet<String>>, String);
+    impl Drop for InflightGuard<'_> {
+        fn drop(&mut self) {
+            self.0.lock().remove(&self.1);
+        }
+    }
+    let _guard = InflightGuard(&state.downloading, track.id.clone());
+
+    let downloads_dir = state.downloads_dir.clone();
+    let result = match track.source.as_str() {
+        "youtube" => {
+            let video_id = match &track.location {
+                Location::Remote { remote_id } if !remote_id.is_empty() => remote_id.clone(),
+                _ => return Err(Error::Other("Missing YouTube track ID".into())),
+            };
+            downloader::download_youtube_audio(
+                &state.youtube,
+                &state.ytdlp,
+                &state.client,
+                &video_id,
+                &track,
+                &downloads_dir,
+            )
+            .await
+        }
+        "deezer" => {
+            let video_id = state.deezer.youtube_id(&track).await?;
+            downloader::download_youtube_audio(
+                &state.youtube,
+                &state.ytdlp,
+                &state.client,
+                &video_id,
+                &track,
+                &downloads_dir,
+            )
+            .await
+        }
+        "jamendo" => {
+            if track.download_allowed == Some(false) {
+                return Err(Error::Other("This Jamendo artist disabled offline downloads".into()));
+            }
+            match state.jamendo.resolve(&track).await? {
+                yato_core::StreamData::Http { url, ranged_len, .. } => {
+                    downloader::download_http_audio(&state.client, &url, "mp3", ranged_len, &track, &downloads_dir).await
+                }
+                _ => Err(Error::Other("Unsupported Jamendo stream".into())),
+            }
+        }
+        other => Err(Error::Other(format!("Downloads are not supported for source \"{other}\""))),
+    }?;
+
+    let entry = DownloadedEntry { track_id: track.id.clone(), path: result.clone() };
+    let list_snapshot = {
+        let mut list = state.downloads.lock();
+        list.retain(|e| e.track_id != entry.track_id);
+        list.push(entry.clone());
+        let _ = settings::save(&state.downloads_path, &*list);
+        list.clone()
+    };
+
+    let dir_for_scan = downloads_dir.clone();
+    with_library(&state, move |lib| {
+        lib.add_folder(dir_for_scan);
+    })
+    .await?;
+
+    let local_track = yato_core::sources::local::read_track(&result)
+        .ok_or_else(|| Error::Other("Downloaded file could not be read".into()))?;
+    let collection = reconcile_downloaded_playlist(&state)?;
+
+    let _ = app.emit("downloads", &list_snapshot);
+    let _ = app.emit("collection", &collection);
+    Ok(DownloadResult { entry, track: local_track, collection })
+}
+
+#[tauri::command]
+async fn remove_download(app: tauri::AppHandle, state: State<'_, AppState>, track_id: String) -> Res<bool> {
+    let target = {
+        let mut list = state.downloads.lock();
+        let found = list.iter().position(|e| e.track_id == track_id).map(|i| list.remove(i));
+        if found.is_some() {
+            let _ = settings::save(&state.downloads_path, &*list);
+        }
+        found
+    };
+    let Some(entry) = target else {
+        return Ok(false);
+    };
+
+    // Sécurité : ne jamais supprimer un fichier hors du dossier Downloads de Veloly.
+    let base = std::fs::canonicalize(&state.downloads_dir).ok();
+    let candidate = std::fs::canonicalize(&entry.path).ok();
+    if let (Some(base), Some(candidate)) = (base, candidate) {
+        if candidate.starts_with(&base) && candidate.is_file() {
+            let _ = std::fs::remove_file(&candidate);
+        }
+    }
+
+    with_library(&state, |lib| {
+        lib.rescan();
+    })
+    .await?;
+
+    let list_snapshot = state.downloads.lock().clone();
+    let collection = reconcile_downloaded_playlist(&state)?;
+    let _ = app.emit("downloads", &list_snapshot);
+    let _ = app.emit("collection", &collection);
+    Ok(true)
+}
+
 // ---------- Collection : likes et playlists ----------
 // Chaque commande renvoie la collection entière : l'interface la remplace d'un bloc.
 
@@ -383,7 +592,8 @@ fn import_collection(state: State<'_, AppState>, path: PathBuf) -> Res<Collectio
     }
     let bytes = std::fs::read(path).map_err(|e| Error::Other(e.to_string()))?;
     let data: CollectionData = serde_json::from_slice(&bytes).map_err(|e| Error::Other(e.to_string()))?;
-    state.collection.replace(data)
+    state.collection.replace(data)?;
+    reconcile_downloaded_playlist(&state)
 }
 
 #[tauri::command]
@@ -393,7 +603,8 @@ fn import_collection_data(state: State<'_, AppState>, data: String) -> Res<Colle
         return Err(Error::Other("collection backup is larger than 100 MiB".into()));
     }
     let collection: CollectionData = serde_json::from_str(&data).map_err(|e| Error::Other(e.to_string()))?;
-    state.collection.replace(collection)
+    state.collection.replace(collection)?;
+    reconcile_downloaded_playlist(&state)
 }
 
 #[tauri::command]
@@ -465,7 +676,8 @@ fn import_sync_snapshot(app: tauri::AppHandle, state: State<'_, AppState>, data:
         if let Some(id) = id_map.get(&listen.id) { listen.id = id.clone(); }
     }
 
-    let collection = state.collection.replace(incoming.collection)?;
+    let _ = state.collection.replace(incoming.collection)?;
+    let collection = reconcile_downloaded_playlist(&state)?;
     state.listens.replace_data(incoming.listen_log)?;
     let mut settings = incoming.settings;
     let current = state.settings.lock().clone();
@@ -1113,6 +1325,17 @@ pub fn run() {
             let searches = RecentSearches::load(&data_dir.join("searches.json"));
             let settings_path = data_dir.join("settings.json");
             let session_path = data_dir.join("session.json");
+            let downloads_dir = data_dir.join("Downloads");
+            let downloads_path = data_dir.join("downloads.json");
+            let mut downloads: Vec<DownloadedEntry> = settings::load(&downloads_path);
+            if prune_downloads(&mut downloads) {
+                let _ = settings::save(&downloads_path, &downloads);
+            }
+            if downloads_dir.is_dir() && !library.folders().contains(&downloads_dir) {
+                library.add_folder(downloads_dir.clone());
+                let _ = library.save(&cache_path);
+            }
+            let _ = collection.sync_downloaded_playlist(read_downloaded_tracks(&downloads));
             let prefs: Settings = settings::load(&settings_path);
             let client = yato_core::http_client();
 
@@ -1165,6 +1388,10 @@ pub fn run() {
                 settings: Mutex::new(prefs),
                 settings_path,
                 session_path,
+                downloads_dir,
+                downloads_path,
+                downloads: Mutex::new(downloads),
+                downloading: Mutex::new(HashSet::new()),
             });
 
             // Touches multimédia et panneau multimédia du système.
@@ -1271,6 +1498,11 @@ pub fn run() {
             import_audio_files,
             remove_folder,
             rescan,
+            download_track,
+            list_downloads,
+            remove_download,
+            downloads_folder,
+            sync_downloaded_playlist,
             search,
             featured,
             discover,

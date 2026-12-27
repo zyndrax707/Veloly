@@ -181,9 +181,14 @@ export const IconMinus = (p: { size?: number }) => (
     <path d="M5 12h14" />
   </Svg>
 );
-export const IconDownload = () => (
-  <Svg size={16}>
+export const IconDownload = (p: { size?: number }) => (
+  <Svg size={p.size ?? 16}>
     <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />
+  </Svg>
+);
+export const IconCheck = (p: { size?: number }) => (
+  <Svg size={p.size ?? 16}>
+    <path d="M5 12.5l4.5 4.5L19 7.5" />
   </Svg>
 );
 export const IconShuffle = () => (

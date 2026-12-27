@@ -15,6 +15,44 @@ export type SyncResult =
   | { state: "current" }
   | { state: "conflict"; remoteRevision: number; remotePlaintext: string; localPlaintext: string };
 
+const AUTO_SYNC_INTERVAL_MS = 3_000;
+let autoSyncTimer: number | undefined;
+let syncInFlight: Promise<SyncResult> | null = null;
+let autoSyncConflictValue: Extract<SyncResult, { state: "conflict" }> | null = null;
+const autoSyncConflictListeners = new Set<(value: Extract<SyncResult, { state: "conflict" }> | null) => void>();
+
+export function onAutoSyncConflict(listener: (value: Extract<SyncResult, { state: "conflict" }> | null) => void) {
+  autoSyncConflictListeners.add(listener);
+  if (autoSyncConflictValue) listener(autoSyncConflictValue);
+  return () => autoSyncConflictListeners.delete(listener);
+}
+function setAutoSyncConflict(value: Extract<SyncResult, { state: "conflict" }> | null) {
+  autoSyncConflictValue = value;
+  for (const listener of autoSyncConflictListeners) listener(value);
+}
+export const holdSyncConflict = (value: Extract<SyncResult, { state: "conflict" }>) => setAutoSyncConflict(value);
+
+/** Poll while Veloly is open; syncNow compares fingerprints and only transfers changes. */
+export function startAutoSync() {
+  if (autoSyncTimer !== undefined) window.clearInterval(autoSyncTimer);
+  const tick = () => {
+    if (document.visibilityState !== "visible" || !readCredentials() || autoSyncConflictValue) return;
+    void syncNow().then((result) => {
+      if (result.state === "conflict") setAutoSyncConflict(result);
+    }).catch(() => {
+      // Keep local data intact and retry on the next tick when network/service is back.
+    });
+  };
+  autoSyncTimer = window.setInterval(tick, AUTO_SYNC_INTERVAL_MS);
+  document.addEventListener("visibilitychange", tick);
+  tick();
+  return () => {
+    if (autoSyncTimer !== undefined) window.clearInterval(autoSyncTimer);
+    autoSyncTimer = undefined;
+    document.removeEventListener("visibilitychange", tick);
+  };
+}
+
 export type PairingCode = { code: string; publicKey: string };
 export type PairRequest = { requestId: string; code: string; targetPublicKey: string; sourcePublicKey: string; expiresAt: number };
 export type JoinRequest = { requestId: string; syncId: string; sourcePublicKey: string; deviceToken: string; privateKey: CryptoKey };
@@ -222,7 +260,7 @@ export async function joinSyncGroup(invitation: string): Promise<void> {
   saveCredentials({ syncId, deviceToken, encryptionKey, revision: result.revision, lastFingerprint: null });
 }
 
-export async function syncNow(): Promise<SyncResult> {
+async function performSyncNow(): Promise<SyncResult> {
   const credentials = readCredentials();
   if (!credentials) throw new Error("sync_not_linked");
   const local = await localPlaintext();
@@ -252,10 +290,17 @@ export async function syncNow(): Promise<SyncResult> {
   return { state: "conflict", remoteRevision: remote.revision, remotePlaintext: cloud, localPlaintext: local };
 }
 
+export function syncNow(): Promise<SyncResult> {
+  if (syncInFlight) return syncInFlight;
+  syncInFlight = performSyncNow().finally(() => { syncInFlight = null; });
+  return syncInFlight;
+}
+
 export async function keepThisDevice(plaintext: string, revision: number): Promise<void> {
   const credentials = readCredentials();
   if (!credentials) throw new Error("sync_not_linked");
   await storeSnapshot(plaintext, revision, credentials);
+  setAutoSyncConflict(null);
 }
 
 export async function keepCloud(plaintext: string, revision: number): Promise<void> {
@@ -263,6 +308,7 @@ export async function keepCloud(plaintext: string, revision: number): Promise<vo
   if (!credentials) throw new Error("sync_not_linked");
   await applyCloudSnapshot(plaintext);
   saveCredentials({ ...credentials, revision, lastFingerprint: await digest(plaintext) });
+  setAutoSyncConflict(null);
 }
 
 async function applyCloudSnapshot(plaintext: string) {

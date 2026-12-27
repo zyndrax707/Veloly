@@ -11,7 +11,8 @@ import { HistoryView } from "./history";
 import { RecapCard, recapSeason, StatsView } from "./stats";
 import { Recap } from "./recap";
 import { loadRecentSearches, recent, RecentSearches, rememberSearch } from "./recent";
-import { closeTrackMenu, collection, createPlaylist, dismissToast, loadCollection, notify, recentTracks, recordPageView, toast, trackMenu } from "./collection";
+import { closeTrackMenu, collection, createPlaylist, dismissToast, loadCollection, notify, recentTracks, recordPageView, setCollection, toast, trackMenu } from "./collection";
+import { loadDownloads, setDownloadsCollectionHook, setDownloadsLibraryHook, setDownloadsOpenPlaylistHook } from "./downloads";
 import { handleBackButton, isAndroid, isIOS, isMobile } from "./mobile";
 import { checkForUpdates, UpdateCard } from "./update-card";
 import { dismissSplash } from "./splash";
@@ -21,6 +22,7 @@ import { OfflineHelpDialog } from "./offline-help";
 import { WelcomeDialog } from "./welcome";
 import { applyCustomization } from "./customization";
 import { userError } from "./error-message";
+import { startAutoSync } from "./sync";
 import { discordPresenceEnabled, setDiscordPresenceEnabled } from "./discord-presence";
 import { offlineMode, setOfflineMode } from "./offline-mode";
 import { recordFirstLaunch } from "./telemetry";
@@ -63,6 +65,7 @@ export default function App() {
   let npTimer: number | undefined;
   let searchInput!: HTMLInputElement;
   let lastDiscordPresenceKey = "";
+  let stopAutoSync: (() => void) | undefined;
 
   createEffect(() => {
     if (isMobile()) return;
@@ -359,6 +362,7 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     const stopBack = handleBackButton(onBack);
     onCleanup(() => {
+      stopAutoSync?.();
       stopBack();
       unlisten.then((u) => u());
       unlistenDiscover.then((u) => u());
@@ -368,7 +372,11 @@ export default function App() {
     try {
       setSources(await api.sources());
       applySnap(await api.state());
-      await Promise.all([reloadLibrary(), loadCollection(), loadRecentSearches()]);
+      setDownloadsLibraryHook(reloadLibrary);
+      setDownloadsCollectionHook(setCollection);
+      setDownloadsOpenPlaylistHook(openPlaylist);
+      await Promise.all([reloadLibrary(), loadCollection(), loadRecentSearches(), loadDownloads()]);
+      stopAutoSync = startAutoSync();
       try {
         if (!localStorage.getItem("veloly.welcome.v1") && isFirstUse()) setWelcomeOpen(true);
       } catch {
@@ -966,8 +974,34 @@ export default function App() {
 
       <Show when={toast()} keyed>
         {(t) => (
-          <div classList={{ toast: true, info: t.kind === "info" }} role={t.kind === "error" ? "alert" : "status"} onClick={dismissToast}>
-            {t.text}
+          <div
+            classList={{ toast: true, info: t.kind === "info", rich: !!(t.title || t.cover || t.action) }}
+            role={t.kind === "error" ? "alert" : "status"}
+            onClick={dismissToast}
+          >
+            <Show when={t.cover}>
+              {(u) => <img class="toast-cover" src={u()} alt="" />}
+            </Show>
+            <div class="toast-body">
+              <Show when={t.title}>
+                <div class="toast-title">{t.title}</div>
+              </Show>
+              <div class="toast-text">{t.text}</div>
+            </div>
+            <Show when={t.action}>
+              {(action) => (
+                <button
+                  type="button"
+                  class="toast-action"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    action().onClick();
+                  }}
+                >
+                  {action().label}
+                </button>
+              )}
+            </Show>
           </div>
         )}
       </Show>

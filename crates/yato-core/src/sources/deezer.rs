@@ -364,7 +364,7 @@ impl DeezerSource {
     }
 
     /// L'identifiant YouTube du même morceau (trouvé une fois, puis gardé).
-    async fn youtube_id(&self, track: &Track) -> Result<String> {
+    pub async fn youtube_id(&self, track: &Track) -> Result<String> {
         if let Some(id) = self.matches.lock().get(&track.id) {
             return Ok(id.clone());
         }

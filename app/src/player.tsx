@@ -2,7 +2,7 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { api, bigCoverUrl, coverUrl, formatTime, realTime, type ArtistRef, type LyricWord, type Lyrics, type Snapshot, type Track } from "./api";
 import { IconChevronDown, IconLyrics, IconMinus, IconNext, IconPause, IconPlay, IconPlus, IconPrev, IconRepeat, IconShuffle, IconVolume } from "./icons";
-import { AlbumLink, ArtistLinks, Cover, ExplicitBadge, LikeButton } from "./ui";
+import { AlbumLink, ArtistLinks, Cover, DownloadButton, ExplicitBadge, LikeButton } from "./ui";
 import { themeFromCover } from "./theme";
 import { Visualizer, visualizerOn } from "./visualizer";
 import { EqButton } from "./eq";
@@ -92,6 +92,7 @@ export function PlayerBar(props: {
             </button>
           )}
         </Show>
+        <DownloadButton track={props.snap.track} class="now-download" />
         <LikeButton track={props.snap.track} class="now-like" />
       </div>
 
@@ -444,6 +445,7 @@ export function NowPlaying(props: { snap: Snapshot; position: number; run: Run; 
                 <Show when={artUrl()}>{(u) => <img src={u()} alt="" onError={() => setFailed((f) => [...f, u()])} />}</Show>
               </div>
               <div class="np-meta">
+                <DownloadButton track={t()} class="np-download" size={22} />
                 <LikeButton track={t()} class="np-like" size={26} />
                 <div class="np-title" title={t().title}>
                   <ExplicitBadge track={t()} />

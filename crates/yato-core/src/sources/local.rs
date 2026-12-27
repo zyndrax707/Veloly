@@ -224,7 +224,7 @@ pub fn scan_folders(folders: &[PathBuf]) -> Vec<Track> {
     tracks
 }
 
-fn read_track(path: &Path) -> Option<Track> {
+pub fn read_track(path: &Path) -> Option<Track> {
     // Guess from content as well as extension: Android/iOS document providers can return an
     // opaque URI with no original suffix, so mobile imports use `.veloly-audio`.
     let file = lofty::probe::Probe::open(path).ok()?.guess_file_type().ok()?.read().ok()?;

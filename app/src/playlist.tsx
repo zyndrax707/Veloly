@@ -3,9 +3,9 @@ import { createEffect, createSignal, For, on, Show } from "solid-js";
 import { api, formatTime, type Snapshot, type Track } from "./api";
 import { createPlaylistShareLink } from "./playlist-share";
 import {
-  collection, deletePlaylist, imageToCover, moveInPlaylist, notify, openTrackMenu, playlistById, renamePlaylist, setPlaylistCover,
+  collection, deletePlaylist, imageToCover, isDownloadedPlaylist, moveInPlaylist, notify, openTrackMenu, playlistById, renamePlaylist, setPlaylistCover, syncDownloadedPlaylist,
 } from "./collection";
-import { IconClose, IconEdit, IconHeart, IconImage, IconLink, IconMore, IconNote, IconPlay, IconPlaylist, IconTrash, IconUser } from "./icons";
+import { IconClose, IconDownload, IconEdit, IconHeart, IconImage, IconLink, IconMore, IconNote, IconPlay, IconPlaylist, IconRefresh, IconTrash, IconUser } from "./icons";
 import { PlaylistArt, TrackList } from "./ui";
 import { t } from "./i18n";
 import { openAlbum, openArtist } from "./nav";
@@ -89,6 +89,7 @@ export function LikedView(props: Common) {
 /** `editing` : la playlist vient d'être créée, son nom est prêt à être changé. */
 export function PlaylistView(props: Common & { id: string; editing: boolean; onDeleted: () => void }) {
   const playlist = () => playlistById(props.id);
+  const isSystem = () => isDownloadedPlaylist(playlist());
   const [sort, setSort] = createSignal<Sort>(null);
   const [editing, setEditing] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(false);
@@ -105,7 +106,7 @@ export function PlaylistView(props: Common & { id: string; editing: boolean; onD
   const save = (name: string) => {
     setEditing(false);
     const p = playlist();
-    if (p && name.trim() && name.trim() !== p.name) renamePlaylist(p.id, name);
+    if (p && !isSystem() && name.trim() && name.trim() !== p.name) renamePlaylist(p.id, name);
   };
   let picker: HTMLInputElement | undefined;
   let shareInput: HTMLInputElement | undefined;
@@ -194,10 +195,12 @@ export function PlaylistView(props: Common & { id: string; editing: boolean; onD
         <>
         <div class="album-page">
           <header class="artist-head album-head">
-            <button class="pl-art-btn" title={t.changeCover} aria-label={t.changeCover} onClick={() => picker?.click()}>
-              <PlaylistArt id={p().id} class="xl" />
-              <span class="pl-art-edit"><IconImage /></span>
-            </button>
+            <Show when={!isSystem()} fallback={<PlaylistArt id={p().id} class="xl" />}>
+              <button class="pl-art-btn" title={t.changeCover} aria-label={t.changeCover} onClick={() => picker?.click()}>
+                <PlaylistArt id={p().id} class="xl" />
+                <span class="pl-art-edit"><IconImage /></span>
+              </button>
+            </Show>
             <input
               ref={picker}
               type="file"
@@ -209,11 +212,11 @@ export function PlaylistView(props: Common & { id: string; editing: boolean; onD
               }}
             />
             <div class="artist-body">
-              <div class="eyebrow">{t.playlist}</div>
+              <div class="eyebrow">{isSystem() ? t.systemPlaylist : t.playlist}</div>
               <Show
-                when={editing()}
+                when={editing() && !isSystem()}
                 fallback={
-                  <h1 class="album-title pl-title" title={t.rename} onClick={() => setEditing(true)}>
+                  <h1 class="album-title pl-title" title={isSystem() ? undefined : t.rename} onClick={() => !isSystem() && setEditing(true)}>
                     {p().name}
                   </h1>
                 }
@@ -246,29 +249,38 @@ export function PlaylistView(props: Common & { id: string; editing: boolean; onD
                     <IconPlay size={18} /> {t.play}
                   </button>
                 </Show>
-                <button class="icon-btn" title={t.rename} onClick={() => setEditing(true)}>
-                  <IconEdit />
-                </button>
-                <button class="icon-btn" title={t.changeCover} onClick={() => picker?.click()}>
-                  <IconImage />
-                </button>
-                <Show when={p().cover}>
-                  <button class="icon-btn" title={t.removeCover} onClick={() => setPlaylistCover(p().id, null)}>
-                    <IconClose />
+                <Show
+                  when={!isSystem()}
+                  fallback={
+                    <button class="icon-btn" title={t.rebuildDownloads} aria-label={t.rebuildDownloads} onClick={() => void syncDownloadedPlaylist()}>
+                      <IconRefresh />
+                    </button>
+                  }
+                >
+                  <button class="icon-btn" title={t.rename} onClick={() => setEditing(true)}>
+                    <IconEdit />
+                  </button>
+                  <button class="icon-btn" title={t.changeCover} onClick={() => picker?.click()}>
+                    <IconImage />
+                  </button>
+                  <Show when={p().cover}>
+                    <button class="icon-btn" title={t.removeCover} onClick={() => setPlaylistCover(p().id, null)}>
+                      <IconClose />
+                    </button>
+                  </Show>
+                  <Show when={p().tracks.length > 0}>
+                    <button class="icon-btn" title={t.addWholePlaylist} onClick={(e) => openTrackMenu(e, p().tracks, p().id)}>
+                      <IconMore />
+                    </button>
+                    <button class="icon-btn" title={t.sharePlaylist} aria-label={t.sharePlaylist} disabled={sharing()} onClick={() => void share()}>
+                      <IconLink />
+                    </button>
+                  </Show>
+                  <button classList={{ ghost: confirmDelete(), "icon-btn": !confirmDelete(), danger: true }} title={t.deletePlaylist} onClick={remove}>
+                    <IconTrash />
+                    <Show when={confirmDelete()}>{t.confirmDelete}</Show>
                   </button>
                 </Show>
-                <Show when={p().tracks.length > 0}>
-                  <button class="icon-btn" title={t.addWholePlaylist} onClick={(e) => openTrackMenu(e, p().tracks, p().id)}>
-                    <IconMore />
-                  </button>
-                  <button class="icon-btn" title={t.sharePlaylist} aria-label={t.sharePlaylist} disabled={sharing()} onClick={() => void share()}>
-                    <IconLink />
-                  </button>
-                </Show>
-                <button classList={{ ghost: confirmDelete(), "icon-btn": !confirmDelete(), danger: true }} title={t.deletePlaylist} onClick={remove}>
-                  <IconTrash />
-                  <Show when={confirmDelete()}>{t.confirmDelete}</Show>
-                </button>
               </div>
             </div>
           </header>
@@ -277,9 +289,11 @@ export function PlaylistView(props: Common & { id: string; editing: boolean; onD
               when={p().tracks.length > 0}
               fallback={
                 <div class="empty-state">
-                  <IconPlaylist size={26} />
-                  <h2>{t.emptyPlaylist}</h2>
-                  <p class="muted">{t.emptyPlaylistText}</p>
+                  <Show when={isSystem()} fallback={<IconPlaylist size={26} />}>
+                    <IconDownload size={26} />
+                  </Show>
+                  <h2>{isSystem() ? t.downloadedPlaylistEmptyTitle : t.emptyPlaylist}</h2>
+                  <p class="muted">{isSystem() ? t.downloadedPlaylistEmptyText : t.emptyPlaylistText}</p>
                 </div>
               }
             >
@@ -297,6 +311,7 @@ export function PlaylistView(props: Common & { id: string; editing: boolean; onD
                     <div class="playlist-cover-heading" aria-hidden="true" />
                     <div class="row-main" role="columnheader">{sortButton("name", t.sortName)}</div>
                     <div class="row-album" role="columnheader">{sortButton("album", t.sortAlbum)}</div>
+                    <div class="row-download playlist-empty-heading" aria-hidden="true" />
                     <div class="row-like playlist-empty-heading" aria-hidden="true" />
                     <div class="row-time" role="columnheader">{sortButton("duration", t.sortDuration)}</div>
                     <div class="row-more playlist-empty-heading" aria-hidden="true" />

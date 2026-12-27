@@ -17,6 +17,7 @@
 
 pub mod collection;
 pub mod discover;
+pub mod downloader;
 pub mod fx;
 pub mod error;
 pub mod import;

@@ -274,6 +274,24 @@ impl YouTubeMusicSource {
         }
     }
 
+    /// URL HTTPS directe du m4a (itag 140) pour téléchargement local complet par plages de 1 Mo.
+    /// Préfère le client `visionOS` dont les URL ne sont pas coupées après le premier Mo.
+    pub async fn direct_download_url(&self, id: &str) -> Result<(String, u64)> {
+        let client = self.ytdlp.client();
+        if let Some((url, size)) = visionos_direct(&self.rp, client, id).await
+            && let Ok(parsed) = reqwest::Url::parse(&url)
+            && parsed.scheme() == "https"
+            && parsed
+                .host_str()
+                .is_some_and(|h| h == "googlevideo.com" || h.ends_with(".googlevideo.com"))
+        {
+            return Ok((url, size));
+        }
+        fetch_direct(&self.rp, client, &self.direct, id)
+            .await
+            .ok_or_else(|| Error::Other(format!("YouTube: no audio stream for {id}")))
+    }
+
     /// Le son d'une vidéo YouTube Music, par son identifiant.
     pub async fn stream_id(&self, id: &str) -> Result<StreamData> {
         Ok(StreamData::Buffered { download: self.download(id).await?, hint: Some("m4a") })
