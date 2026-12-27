@@ -2,6 +2,23 @@
 
 What's new in Veloly, version by version. The latest is at the top.
 
+## 0.5.0 — 2026-12-27
+
+### New
+
+- Sync playlists, listening history, statistics, and supported preferences between your own devices without an account.
+- Link devices with a QR code or a four-digit code that refreshes every 15 seconds, with a countdown and approval on an already linked device.
+- Encrypt sync snapshots locally; the Cloudflare Worker cannot read the collection or the encryption key.
+
+### Improvements
+
+- Add a centered Veloly pairing dialog and a mobile QR scanner.
+- Keep pairing codes short-lived and require approval before a new device joins.
+
+### Setup note
+
+- The sync Worker needs the `0007_short_pair_codes.sql` D1 migration and the updated Worker deployment for QR pairing.
+
 ## 0.4.67 — 2026-12-26
 
 ### New

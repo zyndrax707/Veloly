@@ -1060,6 +1060,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init());
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     // Le plugin Tauri met à jour Windows/macOS. Sur mobile, la distribution passe par l'APK
     // Android ou SideStore (le plugin officiel ne sait pas installer une mise à jour mobile).
     #[cfg(desktop)]

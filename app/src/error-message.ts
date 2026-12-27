@@ -20,7 +20,7 @@ export function userError(error: unknown): string {
   if (/share_invalid_response|share_http_error_|service_unavailable/.test(normalized)) return t.shareServiceError;
   if (/sync_network_error/.test(normalized)) return t.syncErrorNetwork;
   if (/sync_timeout/.test(normalized)) return t.syncErrorTimeout;
-  if (/sync_invite_invalid/.test(normalized)) return t.syncErrorInvite;
+  if (/sync_invite_invalid|sync_pair_code_expired|sync_pair_code_busy|sync_pair_request_expired|sync_pair_request_missing|sync_pair_key_expired|sync_pair_code_invalid/.test(normalized)) return t.syncErrorInvite;
   if (/sync_conflict/.test(normalized)) return t.syncErrorConflict;
   if (/sync_snapshot_too_large|request_too_large/.test(normalized)) return t.syncErrorTooLarge;
   if (/sync_decryption_failed|sync_invalid_ciphertext/.test(normalized)) return t.syncErrorDecrypt;

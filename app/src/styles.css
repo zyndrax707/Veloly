@@ -878,11 +878,31 @@ html[data-vt="back"]::view-transition-new(page) { animation: blur-in-back 0.55s 
 .device-sync-actions { margin: 12px 0; }
 .device-sync-label { display: block; margin-top: 18px; margin-bottom: 8px; font-size: 13px; font-weight: 650; }
 .device-sync-code { width: 100%; resize: vertical; font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.device-sync-entry { display: flex; align-items: center; gap: 8px; }
+.device-sync-pin-input { flex: 1; min-width: 0; font: 700 16px/1.2 ui-monospace, "SFMono-Regular", Consolas, monospace; letter-spacing: .22em; }
+.device-sync-waiting { margin: 10px 0 0; color: var(--md-primary); font-size: calc(13px * var(--accessibility-text-scale, 1)); }
+.device-sync-pair-card { display: grid; justify-items: center; gap: 8px; margin-top: 12px; padding: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface-2); text-align: center; }
+.sync-pair-layer { z-index: 110; background: rgba(0, 0, 0, .62); }
+.sync-pair-dialog { width: min(440px, 100%); max-height: min(90vh, 760px); align-items: center; overflow-y: auto; text-align: center; }
+.sync-pair-dialog .dialog-head { width: 100%; }
+.sync-pair-dialog .dialog-head h2 { font-size: calc(20px * var(--accessibility-text-scale, 1)); }
+.sync-pair-dialog > .setting-hint { align-self: stretch; margin: 0 0 2px; text-align: left; }
+.device-sync-qr { width: min(220px, 70vw); height: auto; padding: 8px; border-radius: 12px; background: #fff; image-rendering: pixelated; }
+.device-sync-pin { color: var(--text); font: 750 34px/1 ui-monospace, "SFMono-Regular", Consolas, monospace; letter-spacing: .25em; font-variant-numeric: tabular-nums; }
+.device-sync-progress { width: min(100%, 300px); height: 8px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--md-primary) 20%, var(--panel)); }
+.device-sync-progress > span { display: block; height: 100%; border-radius: inherit; background: var(--md-primary); transition: width .25s linear; }
+.device-sync-countdown { color: var(--text-2); font-size: calc(12px * var(--accessibility-text-scale, 1)); font-variant-numeric: tabular-nums; }
+.device-sync-requests { display: grid; width: min(100%, 440px); gap: 8px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line); text-align: left; }
+.device-sync-request { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.device-sync-request > span { color: var(--text-2); font-size: calc(12px * var(--accessibility-text-scale, 1)); }
+.device-sync-request .actions { margin: 0; }
 .device-sync-conflict { display: grid; gap: 10px; margin-top: 16px; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); }
 .device-sync-conflict p { margin: 0; color: var(--text-2); font-size: 13px; }
 @media (max-width: 640px) {
   .device-sync-panel { padding: 14px; }
   .device-sync-actions { display: flex; flex-wrap: wrap; }
+  .device-sync-request { align-items: flex-start; flex-direction: column; }
+  .device-sync-request .actions { width: 100%; }
 }
 .settings-css { display: flex; flex-direction: column; gap: 10px; padding: 14px 18px 16px; background: var(--surface); border-radius: 6px; margin-top: 2px; }
 .settings-css-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

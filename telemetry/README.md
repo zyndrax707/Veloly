@@ -54,9 +54,9 @@ The old account tables and records are intentionally left in D1 for now; this co
 
 ## Accountless device sync
 
-Device sync is separate from public playlist sharing. It stores one AES-GCM-encrypted snapshot per sync group; the encryption key is generated and kept by Veloly on linked devices and is included only in a one-use, ten-minute pairing string. D1 stores the encrypted snapshot, a revision, and hashes of device/invitation secrets. The Worker cannot decrypt collection data.
+Device sync is separate from public playlist sharing. It stores one AES-GCM-encrypted snapshot per sync group. Device pairing uses a four-digit discovery code that expires after 15 seconds; the existing device must approve each request. The QR contains only this short-lived code. An ephemeral P-256 ECDH exchange wraps the sync key for the requesting device, so the key is never put in the QR or sent to the Worker in plaintext. D1 stores the encrypted snapshot, pairing requests, and hashes of device tokens. The Worker cannot decrypt collection data.
 
-Before enabling sync, apply migration `0006_accountless_sync.sql` remotely and deploy this Worker:
+Before enabling sync, apply migrations `0006_accountless_sync.sql` and `0007_short_pair_codes.sql` remotely, then deploy this Worker:
 
 ```powershell
 npx wrangler d1 migrations apply veloly-first-launch --remote

@@ -6,6 +6,8 @@ interface Env {
 
 const RATE_WINDOW_SECONDS = 15 * 60;
 const SYNC_INVITE_SECONDS = 10 * 60;
+const SYNC_PAIR_CODE_SECONDS = 15;
+const SYNC_PAIR_REQUEST_SECONDS = 120;
 const SYNC_MAX_CIPHERTEXT_BYTES = 900_000;
 
 const allowedOrigins = new Set([
@@ -140,6 +142,10 @@ function validSyncSecret(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 }
 
+function validPairPublicKey(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{87}$/.test(value);
+}
+
 async function syncGroupForRequest(env: Env, request: Request): Promise<string | null> {
   const token = request.headers.get("Authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
   if (!token) return null;
@@ -169,6 +175,96 @@ async function syncApi(request: Request, env: Env, url: URL, origin: string | nu
       return apiError("sync_group_create_failed", 409, origin);
     }
     return responseJson({ created: true, revision: 0 }, 201, origin);
+  }
+
+  // Four digits are only a short-lived discovery code. A second device is not linked until
+  // the existing device approves its ECDH public key and encrypts the sync key to it.
+  if (request.method === "POST" && url.pathname === "/v1/sync/pair-codes") {
+    const syncId = await syncGroupForRequest(env, request);
+    const token = request.headers.get("Authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
+    if (!syncId || !token) return apiError("sync_unauthorized", 401, origin);
+    if (!await rateLimit(env, `sync-pair-code:${syncId}`, 100, now)) return apiError("sync_rate_limited", 429, origin);
+    let body: Record<string, unknown> | null;
+    try { body = await readJson(request, 2_048); } catch { return apiError("request_too_large", 413, origin); }
+    const code = body?.code;
+    const sourcePublicKey = body?.publicKey;
+    if (typeof code !== "string" || !/^\d{4}$/.test(code) || !validPairPublicKey(sourcePublicKey)) return apiError("invalid_sync_request", 400, origin);
+    const sourceTokenHash = await hashInstallId(`sync-device:${token}`);
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM sync_pair_requests WHERE expires_at <= ?").bind(now),
+      env.DB.prepare("DELETE FROM sync_pair_codes WHERE expires_at <= ? AND NOT EXISTS (SELECT 1 FROM sync_pair_requests WHERE pair_code = sync_pair_codes.code AND state = 'pending' AND expires_at > ?)").bind(now, now),
+    ]);
+    try {
+      await env.DB.prepare("INSERT INTO sync_pair_codes (code, sync_id, source_token_hash, source_public_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(code, syncId, sourceTokenHash, sourcePublicKey, now, now + SYNC_PAIR_CODE_SECONDS).run();
+    } catch {
+      return apiError("sync_pair_code_busy", 409, origin);
+    }
+    return responseJson({ code, expiresAt: now + SYNC_PAIR_CODE_SECONDS }, 201, origin);
+  }
+
+  if (request.method === "POST" && url.pathname === "/v1/sync/pair-requests/claim") {
+    if (!await rateLimit(env, `sync-pair-claim:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`, 8, now)) return apiError("sync_rate_limited", 429, origin);
+    let body: Record<string, unknown> | null;
+    try { body = await readJson(request, 2_048); } catch { return apiError("request_too_large", 413, origin); }
+    const code = body?.code;
+    const token = body?.deviceToken;
+    const targetPublicKey = body?.publicKey;
+    if (typeof code !== "string" || !/^\d{4}$/.test(code) || !validSyncSecret(token) || !validPairPublicKey(targetPublicKey)) return apiError("invalid_sync_request", 400, origin);
+    const pair = await env.DB.prepare("SELECT sync_id, source_public_key FROM sync_pair_codes WHERE code = ? AND expires_at > ?")
+      .bind(code, now).first<{ sync_id: string; source_public_key: string }>();
+    if (!pair) return apiError("sync_pair_code_expired", 404, origin);
+    const requestId = shareId();
+    const targetTokenHash = await hashInstallId(`sync-device:${token}`);
+    const expiresAt = now + SYNC_PAIR_REQUEST_SECONDS;
+    await env.DB.prepare("INSERT INTO sync_pair_requests (request_id, sync_id, pair_code, target_token_hash, target_public_key, source_public_key, created_at, expires_at, state, encrypted_payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL)")
+      .bind(requestId, pair.sync_id, code, targetTokenHash, targetPublicKey, pair.source_public_key, now, expiresAt).run();
+    return responseJson({ requestId, syncId: pair.sync_id, sourcePublicKey: pair.source_public_key, expiresAt }, 201, origin);
+  }
+
+  if (request.method === "GET" && url.pathname === "/v1/sync/pair-requests") {
+    const syncId = await syncGroupForRequest(env, request);
+    if (!syncId) return apiError("sync_unauthorized", 401, origin);
+    if (!await rateLimit(env, `sync-pair-poll:${syncId}`, 600, now)) return apiError("sync_rate_limited", 429, origin);
+    const result = await env.DB.prepare("SELECT request_id AS requestId, pair_code AS code, target_public_key AS targetPublicKey, source_public_key AS sourcePublicKey, expires_at AS expiresAt FROM sync_pair_requests WHERE sync_id = ? AND state = 'pending' AND expires_at > ? ORDER BY created_at")
+      .bind(syncId, now).all<{ requestId: string; code: string; targetPublicKey: string; expiresAt: number }>();
+    return responseJson({ requests: result.results ?? [] }, 200, origin);
+  }
+
+  const pairRequestStatus = /^\/v1\/sync\/pair-requests\/([a-f0-9]{24})$/.exec(url.pathname);
+  if (request.method === "GET" && pairRequestStatus) {
+    const token = request.headers.get("Authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
+    if (!token) return apiError("sync_unauthorized", 401, origin);
+    const tokenHash = await hashInstallId(`sync-device:${token}`);
+    const pair = await env.DB.prepare("SELECT request_id AS requestId, sync_id AS syncId, source_public_key AS sourcePublicKey, state, encrypted_payload AS encryptedPayload, expires_at AS expiresAt FROM sync_pair_requests WHERE request_id = ? AND target_token_hash = ?")
+      .bind(pairRequestStatus[1], tokenHash).first<{ requestId: string; syncId: string; sourcePublicKey: string; state: string; encryptedPayload: string | null; expiresAt: number }>();
+    if (!pair) return apiError("sync_pair_request_missing", 404, origin);
+    if (pair.expiresAt <= now && pair.state === "pending") return apiError("sync_pair_request_expired", 410, origin);
+    const group = await env.DB.prepare("SELECT revision FROM sync_groups WHERE sync_id = ?").bind(pair.syncId).first<{ revision: number }>();
+    if (!group) return apiError("sync_group_missing", 404, origin);
+    return responseJson({ state: pair.state, syncId: pair.syncId, sourcePublicKey: pair.sourcePublicKey, encryptedPayload: pair.encryptedPayload, revision: group.revision, expiresAt: pair.expiresAt }, 200, origin);
+  }
+
+  const pairRequestDecision = /^\/v1\/sync\/pair-requests\/([a-f0-9]{24})\/(approve|deny)$/.exec(url.pathname);
+  if (request.method === "POST" && pairRequestDecision) {
+    const syncId = await syncGroupForRequest(env, request);
+    if (!syncId) return apiError("sync_unauthorized", 401, origin);
+    let body: Record<string, unknown> | null = {};
+    if (pairRequestDecision[2] === "approve") {
+      try { body = await readJson(request, 4_096); } catch { return apiError("request_too_large", 413, origin); }
+      const payload = body?.encryptedPayload;
+      if (typeof payload !== "string" || payload.length < 20 || payload.length > 2_048) return apiError("invalid_sync_request", 400, origin);
+      const results = await env.DB.batch([
+        env.DB.prepare("INSERT INTO sync_devices (token_hash, sync_id, created_at) SELECT target_token_hash, sync_id, ? FROM sync_pair_requests WHERE request_id = ? AND sync_id = ? AND state = 'pending' AND expires_at > ?").bind(now, pairRequestDecision[1], syncId, now),
+        env.DB.prepare("UPDATE sync_pair_requests SET state = 'approved', encrypted_payload = ? WHERE request_id = ? AND sync_id = ? AND state = 'pending' AND expires_at > ?").bind(payload, pairRequestDecision[1], syncId, now),
+      ]);
+      if ((results[0]?.meta.changes ?? 0) !== 1 || (results[1]?.meta.changes ?? 0) !== 1) return apiError("sync_pair_request_expired", 409, origin);
+      return responseJson({ approved: true }, 200, origin);
+    }
+    const denied = await env.DB.prepare("UPDATE sync_pair_requests SET state = 'denied' WHERE request_id = ? AND sync_id = ? AND state = 'pending' AND expires_at > ?")
+      .bind(pairRequestDecision[1], syncId, now).run();
+    if ((denied.meta.changes ?? 0) !== 1) return apiError("sync_pair_request_expired", 409, origin);
+    return responseJson({ denied: true }, 200, origin);
   }
 
   if (request.method === "POST" && url.pathname === "/v1/sync/invites") {

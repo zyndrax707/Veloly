@@ -15,6 +15,12 @@ export type SyncResult =
   | { state: "current" }
   | { state: "conflict"; remoteRevision: number; remotePlaintext: string; localPlaintext: string };
 
+export type PairingCode = { code: string; publicKey: string };
+export type PairRequest = { requestId: string; code: string; targetPublicKey: string; sourcePublicKey: string; expiresAt: number };
+export type JoinRequest = { requestId: string; syncId: string; sourcePublicKey: string; deviceToken: string; privateKey: CryptoKey };
+export type JoinStatus = { state: "pending" | "approved" | "denied"; expiresAt: number };
+const pairingKeys = new Map<string, CryptoKey>();
+
 function encode(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -118,6 +124,90 @@ export async function createSyncInvite(): Promise<string> {
   const inviteSecret = randomSecret();
   await request("/v1/sync/invites", { method: "POST", body: JSON.stringify({ inviteSecret }) }, credentials.deviceToken);
   return `VELOLY-SYNC-1.${credentials.syncId}.${inviteSecret}.${credentials.encryptionKey}`;
+}
+
+async function newPairKey() {
+  const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveKey"]);
+  const raw = await crypto.subtle.exportKey("raw", pair.publicKey);
+  return { privateKey: pair.privateKey, publicKey: encode(new Uint8Array(raw)) };
+}
+
+export async function createPairingCode(): Promise<PairingCode> {
+  const credentials = readCredentials();
+  if (!credentials) throw new Error("sync_not_linked");
+  const pair = await newPairKey();
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const code = String(crypto.getRandomValues(new Uint16Array(1))[0] % 10_000).padStart(4, "0");
+    try {
+      await request("/v1/sync/pair-codes", { method: "POST", body: JSON.stringify({ code, publicKey: pair.publicKey }) }, credentials.deviceToken);
+      pairingKeys.set(pair.publicKey, pair.privateKey);
+      return { code, publicKey: pair.publicKey };
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "sync_pair_code_busy") throw error;
+    }
+  }
+  throw new Error("sync_pair_code_busy");
+}
+
+export async function pendingPairRequests(): Promise<PairRequest[]> {
+  const credentials = readCredentials();
+  if (!credentials) throw new Error("sync_not_linked");
+  const result = await request<{ requests: PairRequest[] }>("/v1/sync/pair-requests", {}, credentials.deviceToken);
+  return result.requests;
+}
+
+async function pairCipherKey(privateKey: CryptoKey, publicKey: string, usage: "encrypt" | "decrypt") {
+  const remoteKey = await crypto.subtle.importKey("raw", decode(publicKey), { name: "ECDH", namedCurve: "P-256" }, false, []);
+  return crypto.subtle.deriveKey({ name: "ECDH", public: remoteKey }, privateKey, { name: "AES-GCM", length: 256 }, false, [usage]);
+}
+
+export async function approvePairRequest(pair: PairRequest): Promise<void> {
+  const credentials = readCredentials();
+  const privateKey = pairingKeys.get(pair.sourcePublicKey);
+  if (!credentials || !privateKey) throw new Error("sync_pair_key_expired");
+  const key = await pairCipherKey(privateKey, pair.targetPublicKey, "encrypt");
+  const iv = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(12)));
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify({ syncId: credentials.syncId, encryptionKey: credentials.encryptionKey })));
+  await request(`/v1/sync/pair-requests/${pair.requestId}/approve`, {
+    method: "POST", body: JSON.stringify({ encryptedPayload: `${encode(iv)}.${encode(new Uint8Array(encrypted))}` }),
+  }, credentials.deviceToken);
+}
+
+export async function denyPairRequest(requestId: string): Promise<void> {
+  const credentials = readCredentials();
+  if (!credentials) throw new Error("sync_not_linked");
+  await request(`/v1/sync/pair-requests/${requestId}/deny`, { method: "POST", body: "{}" }, credentials.deviceToken);
+}
+
+export async function requestPairing(code: string): Promise<JoinRequest> {
+  const normalized = code.trim().replace(/\D/g, "");
+  if (!/^\d{4}$/.test(normalized)) throw new Error("sync_pair_code_invalid");
+  const pair = await newPairKey();
+  const deviceToken = randomSecret();
+  const result = await request<{ requestId: string; syncId: string; sourcePublicKey: string; expiresAt: number }>("/v1/sync/pair-requests/claim", {
+    method: "POST", body: JSON.stringify({ code: normalized, deviceToken, publicKey: pair.publicKey }),
+  });
+  return { requestId: result.requestId, syncId: result.syncId, sourcePublicKey: result.sourcePublicKey, deviceToken, privateKey: pair.privateKey };
+}
+
+export async function pairingStatus(join: JoinRequest): Promise<JoinStatus> {
+  const result = await request<{ state: JoinStatus["state"]; syncId: string; sourcePublicKey: string; encryptedPayload: string | null; revision: number; expiresAt: number }>(`/v1/sync/pair-requests/${join.requestId}`, {}, join.deviceToken);
+  if (result.state === "approved") {
+    if (!result.encryptedPayload || result.syncId !== join.syncId || result.sourcePublicKey !== join.sourcePublicKey) throw new Error("sync_invalid_response");
+    const [iv, payload, extra] = result.encryptedPayload.split(".");
+    if (!iv || !payload || extra) throw new Error("sync_invalid_response");
+    try {
+      const key = await pairCipherKey(join.privateKey, join.sourcePublicKey, "decrypt");
+      const clear = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decode(iv) }, key, decode(payload));
+      const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(clear)) as { syncId?: unknown; encryptionKey?: unknown };
+      if (value.syncId !== join.syncId || typeof value.encryptionKey !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(value.encryptionKey)) throw new Error("sync_invalid_response");
+      saveCredentials({ syncId: join.syncId, deviceToken: join.deviceToken, encryptionKey: value.encryptionKey, revision: result.revision, lastFingerprint: null });
+    } catch (error) {
+      if (error instanceof Error && error.message === "sync_invalid_response") throw error;
+      throw new Error("sync_decryption_failed");
+    }
+  }
+  return { state: result.state, expiresAt: result.expiresAt };
 }
 
 export async function joinSyncGroup(invitation: string): Promise<void> {
