@@ -302,3 +302,48 @@ pub fn read_cover(path: &Path) -> Option<(Vec<u8>, String)> {
     };
     Some((fs::read(cover).ok()?, mime.to_owned()))
 }
+
+/// Met à jour les métadonnées (titre, artiste, album et pochette optionnelle) d'un fichier audio local.
+pub fn write_tags(
+    path: &Path,
+    title: &str,
+    artist: &str,
+    album: Option<&str>,
+    cover: Option<(Vec<u8>, lofty::picture::MimeType)>,
+) -> Result<()> {
+    let mut tagged = lofty::probe::Probe::open(path)
+        .map_err(|e| crate::Error::Other(e.to_string()))?
+        .guess_file_type()
+        .map_err(|e| crate::Error::Other(e.to_string()))?
+        .read()
+        .map_err(|e| crate::Error::Other(e.to_string()))?;
+
+    let tag_type = tagged.primary_tag_type();
+    if tagged.primary_tag().is_none() {
+        tagged.insert_tag(lofty::tag::Tag::new(tag_type));
+    }
+    let tag = tagged
+        .primary_tag_mut()
+        .ok_or_else(|| crate::Error::Other("Unable to create audio tag".into()))?;
+
+    if !title.trim().is_empty() {
+        tag.set_title(title.trim().to_owned());
+    }
+    if !artist.trim().is_empty() {
+        tag.set_artist(artist.trim().to_owned());
+    }
+    if let Some(alb) = album.map(str::trim).filter(|s| !s.is_empty()) {
+        tag.set_album(alb.to_owned());
+    }
+    if let Some((data, mime)) = cover {
+        tag.remove_picture_type(PictureType::CoverFront);
+        tag.push_picture(
+            lofty::picture::Picture::unchecked(data)
+                .pic_type(PictureType::CoverFront)
+                .mime_type(mime)
+                .build(),
+        );
+    }
+    tag.save_to_path(path, lofty::config::WriteOptions::default())
+        .map_err(|e| crate::Error::Other(e.to_string()))
+}

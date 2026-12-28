@@ -12,6 +12,8 @@ pub struct Settings {
     pub crossfade: f64,
     /// Reprendre l'écoute (file, morceau, position) au lancement.
     pub resume: bool,
+    /// Radio automatique infinie quand la file d'attente se termine.
+    pub autoplay: bool,
     /// Ne lire que les fichiers audio présents sur l'appareil.
     pub offline_only: bool,
     /// Publier facultativement le morceau en cours dans le statut Discord.
@@ -58,7 +60,7 @@ fn sanitize_color(value: &mut String, fallback: &str) {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { crossfade: 0.0, resume: true, offline_only: false, discord_presence: false, fx: Default::default(), output_profiles: BTreeMap::new(), output_device: None, jamendo_client_id: None, customization: Customization::default() }
+        Self { crossfade: 0.0, resume: true, autoplay: true, offline_only: false, discord_presence: false, fx: Default::default(), output_profiles: BTreeMap::new(), output_device: None, jamendo_client_id: None, customization: Customization::default() }
     }
 }
 

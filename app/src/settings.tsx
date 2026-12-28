@@ -363,6 +363,9 @@ export function SettingsView(props: { onImport: () => void; onLibrary: () => voi
               <Row title={t.resume} hint={t.resumeHint}>
                 <Toggle on={s().resume} label={t.resume} onChange={(on) => change({ resume: on })} />
               </Row>
+              <Row title={t.autoplay} hint={t.autoplayHint}>
+                <Toggle on={s().autoplay} label={t.autoplay} onChange={(on) => change({ autoplay: on })} />
+              </Row>
               <div class="settings-shortcuts-head">
                 <div class="setting-title">{t.keyboardShortcuts}</div>
                 <button class="ghost" onClick={resetShortcuts}>{t.resetShortcuts}</button>

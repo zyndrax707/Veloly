@@ -2,6 +2,36 @@
 
 What's new in Veloly, version by version. The latest is at the top.
 
+## 0.5.2 — 2026-12-28
+
+### New features
+
+- **Mood and energy picks** in Discover: Chill, Focus, Sport and Night shortcuts search Deezer and let you play the resulting mix.
+- **Infinite autoplay radio**: when the queue ends, Veloly can add similar tracks from Deezer Artist Radio. It is enabled by default and can be switched off in Settings; offline mode does not request radio tracks.
+- **Lyrics translation**: translate available lyrics into the app language (English or French), then switch back to the original.
+
+### Improvements
+
+- **Gapless playback and crossfade**: Veloly opens the next track on its standby player before the current one ends. Consecutive tracks from the same album prefer gapless playback; other tracks use the configured crossfade when enabled.
+- Crossfade level changes are stepped more smoothly.
+- Mobile track rows support swipe right to add a track to Next Up and swipe left to like it.
+
+### Bug fixes
+
+- Cancelling a pending track transition no longer lets it replace the track selected afterward.
+- The expanded mini-player keeps its volume slider visible at narrow window widths.
+
+### Interface changes
+
+- Add a frameless, always-on-top desktop mini-player with compact and expanded states, album art, playback controls, seek bar and volume slider. It opens from the player bar and returns the main window to its previous size and position.
+- Add F11 fullscreen for the lyrics view on desktop, with Escape to leave fullscreen.
+
+### Technical changes
+
+- Add Tauri commands and window handling for the desktop mini-player and lyrics fullscreen mode.
+- Add backend commands for lyrics excerpt search and local audio tag writing. These endpoints are not exposed through a new user interface in 0.5.2.
+- Synchronize the iOS XcodeGen and Info.plist version values with the app version; Android derives `versionName` and `versionCode` from the Cargo workspace version (`0.5.2` and `502`).
+
 ## 0.5.1 — 2026-12-27
 
 ### New

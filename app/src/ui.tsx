@@ -240,6 +240,37 @@ export function TrackList(props: {
               onDragEnd={endDrag}
               onContextMenu={(e) => openTrackMenu(e, [t], props.playlist, props.sourceIndex?.(i()) ?? i())}
               onDblClick={() => props.onPlay(i())}
+              onTouchStart={(e) => {
+                if (!isMobile()) return;
+                const el = e.currentTarget;
+                const startX = e.touches[0].clientX;
+                const startY = e.touches[0].clientY;
+                let dx = 0;
+                let active = false;
+                const onMove = (ev: TouchEvent) => {
+                  const mx = ev.touches[0].clientX - startX;
+                  const my = ev.touches[0].clientY - startY;
+                  if (!active && Math.abs(mx) > 16 && Math.abs(mx) > Math.abs(my) * 1.4) {
+                    active = true;
+                  }
+                  if (!active) return;
+                  dx = Math.max(-96, Math.min(96, mx));
+                  el.style.transition = "none";
+                  el.style.transform = `translateX(${dx}px)`;
+                };
+                const onEnd = () => {
+                  el.removeEventListener("touchmove", onMove);
+                  el.removeEventListener("touchend", onEnd);
+                  el.removeEventListener("touchcancel", onEnd);
+                  el.style.transition = "transform 0.22s var(--soft)";
+                  el.style.transform = "";
+                  if (active && dx >= 72) enqueue([t], true);
+                  else if (active && dx <= -72) void toggleLike(t);
+                };
+                el.addEventListener("touchmove", onMove, { passive: true });
+                el.addEventListener("touchend", onEnd);
+                el.addEventListener("touchcancel", onEnd);
+              }}
               // Téléphone : un simple toucher lance le morceau (pas de double-clic au doigt).
               onClick={() => isMobile() && props.onPlay(i())}
               onKeyDown={(e) => e.key === "Enter" && props.onPlay(i())}

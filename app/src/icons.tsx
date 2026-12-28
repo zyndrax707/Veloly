@@ -191,6 +191,12 @@ export const IconCheck = (p: { size?: number }) => (
     <path d="M5 12.5l4.5 4.5L19 7.5" />
   </Svg>
 );
+export const IconMiniPlayer = (p: { size?: number }) => (
+  <Svg size={p.size ?? 18}>
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <rect x="11" y="11" width="7" height="6" rx="1.2" fill="currentColor" stroke="none" />
+  </Svg>
+);
 export const IconShuffle = () => (
   <Svg size={18}>
     <path d="M3 7h3.5c2 0 3.2 1 4.3 2.7l2.4 4.6c1.1 1.7 2.3 2.7 4.3 2.7H21" />

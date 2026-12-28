@@ -1,7 +1,8 @@
 // Lecteur : fond vivant, barre de lecture flottante, vue « En lecture » avec paroles.
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { api, bigCoverUrl, coverUrl, formatTime, realTime, type ArtistRef, type LyricWord, type Lyrics, type Snapshot, type Track } from "./api";
-import { IconChevronDown, IconLyrics, IconMinus, IconNext, IconPause, IconPlay, IconPlus, IconPrev, IconRepeat, IconShuffle, IconVolume } from "./icons";
+import { IconChevronDown, IconLyrics, IconMiniPlayer, IconMinus, IconNext, IconPause, IconPlay, IconPlus, IconPrev, IconRepeat, IconShuffle, IconVolume } from "./icons";
+import { isMobile } from "./mobile";
 import { AlbumLink, ArtistLinks, Cover, DownloadButton, ExplicitBadge, LikeButton } from "./ui";
 import { themeFromCover } from "./theme";
 import { Visualizer, visualizerOn } from "./visualizer";
@@ -10,7 +11,7 @@ import { QueueButton } from "./queue";
 import { DeviceButton } from "./devices";
 import { SleepButton } from "./sleep";
 import { openTrackMenu } from "./collection";
-import { t as tr } from "./i18n";
+import { t as tr, lang } from "./i18n";
 import { roundedSquare } from "./shapes";
 
 type Run = (a: () => Promise<Snapshot>) => void;
@@ -73,56 +74,148 @@ export function PlayerBar(props: {
 }) {
   const playing = () => props.snap.status === "playing";
   const artists = useFullArtists(() => props.snap.track);
+  const [mini, setMini] = createSignal(false);
+  const [miniExpanded, setMiniExpanded] = createSignal(false);
+  const [resizing, setResizing] = createSignal(false);
+  const toggleMini = async () => {
+    const next = !mini();
+    if (next) {
+      setMini(true);
+      document.body.classList.add("mini-player");
+      try {
+        await api.setMiniPlayer(true);
+      } catch {
+        setMini(false);
+        document.body.classList.remove("mini-player");
+      }
+    } else {
+      try {
+        await api.setMiniPlayer(false);
+        setMini(false);
+        setMiniExpanded(false);
+        document.body.classList.remove("mini-player");
+      } catch {
+        setMini(true);
+        document.body.classList.add("mini-player");
+      }
+    }
+  };
+  const toggleExpanded = async () => {
+    if (resizing()) return;
+    const next = !miniExpanded();
+    setMiniExpanded(next);
+    setResizing(true);
+    try {
+      await api.setMiniPlayerExpanded(next);
+    } catch {
+      setMiniExpanded(!next);
+    } finally {
+      setResizing(false);
+    }
+  };
   return (
-    <footer class="player">
-      <div class="now">
-        <Show when={props.snap.track} fallback={<div class="muted small">{tr.nothingPlaying}</div>}>
-          {(t) => (
-            <button class="now-btn" onClick={props.onExpand} onContextMenu={(e) => openTrackMenu(e, [t()])} title={tr.openNowPlaying}>
-              <Cover track={t()} size="md" />
-              <div class="now-text">
-                <div class="now-title">
-                  <ExplicitBadge track={t()} />
-                  {t().title}
-                </div>
-                <div class="now-sub">
-                  <ArtistLinks track={t()} artists={artists()} />
-                </div>
-              </div>
-            </button>
-          )}
-        </Show>
-        <DownloadButton track={props.snap.track} class="now-download" />
-        <LikeButton track={props.snap.track} class="now-like" />
-      </div>
+    <Show
+      when={mini()}
+      fallback={
+        <footer class="player">
+          <div class="now">
+            <Show when={props.snap.track} fallback={<div class="muted small">{tr.nothingPlaying}</div>}>
+              {(t) => (
+                <button class="now-btn" onClick={props.onExpand} onContextMenu={(e) => openTrackMenu(e, [t()])} title={tr.openNowPlaying}>
+                  <Cover track={t()} size="md" />
+                  <div class="now-text">
+                    <div class="now-title"><ExplicitBadge track={t()} />{t().title}</div>
+                    <div class="now-sub"><ArtistLinks track={t()} artists={artists()} /></div>
+                  </div>
+                </button>
+              )}
+            </Show>
+            <DownloadButton track={props.snap.track} class="now-download" />
+            <LikeButton track={props.snap.track} class="now-like" />
+          </div>
+          <Progress snap={props.snap} position={props.position} run={props.run} line />
+          <div class="transport"><Transport snap={props.snap} run={props.run} playing={playing()} /></div>
+          <div class="side-controls">
+            <span class="player-time">{formatTime(realTime(props.position, props.snap))}<span class="player-time-total"> / {formatTime(realTime(props.snap.duration, props.snap))}</span></span>
+            <button classList={{ "icon-btn": true, active: props.expanded }} title={tr.lyricsAndNowPlaying} onClick={props.onExpand} disabled={!props.snap.track}><IconLyrics /></button>
+            <QueueButton snap={props.snap} run={props.run} />
+            <SleepButton snap={props.snap} run={props.run} />
+            <DeviceButton />
+            <EqButton />
+            <Show when={!isMobile()}>
+              <button class="icon-btn mini-toggle" title={tr.miniPlayer} aria-label={tr.miniPlayer} onClick={() => void toggleMini()}><IconMiniPlayer /></button>
+            </Show>
+            <Volume snap={props.snap} run={props.run} />
+          </div>
+        </footer>
+      }
+    >
+      <MiniPlayerWidget
+        snap={props.snap}
+        position={props.position}
+        run={props.run}
+        artists={artists()}
+        expanded={miniExpanded()}
+        resizing={resizing()}
+        onExpand={props.onExpand}
+        onToggleExpanded={() => void toggleExpanded()}
+        onExit={() => void toggleMini()}
+      />
+    </Show>
+  );
+}
 
-      {/* Progress: a thin line along the top edge of the bar (it thickens on hover). */}
-      <Progress snap={props.snap} position={props.position} run={props.run} line />
-
-      <div class="transport">
-        <Transport snap={props.snap} run={props.run} playing={playing()} />
+/** One native frameless widget; compact and expanded content morph inside the same shell. */
+function MiniPlayerWidget(props: {
+  snap: Snapshot;
+  position: number;
+  run: Run;
+  artists: ArtistRef[] | undefined;
+  expanded: boolean;
+  resizing: boolean;
+  onExpand: () => void;
+  onToggleExpanded: () => void;
+  onExit: () => void;
+}) {
+  return (
+    <section classList={{ "mini-widget": true, expanded: props.expanded }} aria-label="Veloly mini player">
+      <div class="mini-widget-handle" data-tauri-drag-region aria-hidden="true" />
+      <div classList={{ "mini-compact": true, active: !props.expanded }}>
+        <button class="mini-art" title={tr.openNowPlaying} onClick={props.onExpand}><Cover track={props.snap.track} size="md" /></button>
+        <div class="mini-track" data-tauri-drag-region>
+          <div class="mini-track-title">{props.snap.track?.title ?? tr.nothingPlaying}</div>
+          <div class="mini-track-artist">{props.snap.track?.artist ?? "Veloly"}</div>
+        </div>
+        <div class="mini-compact-controls">
+          <Transport snap={props.snap} run={props.run} playing={props.snap.status === "playing"} />
+          <LikeButton track={props.snap.track} class="mini-like" />
+          <button class="mini-expand" aria-label={tr.expandMiniPlayer} title={tr.expandMiniPlayer} disabled={props.resizing} onClick={props.onToggleExpanded}><IconChevronDown /></button>
+        </div>
+        <button class="mini-exit" title={tr.exitMiniPlayer} aria-label={tr.exitMiniPlayer} onClick={props.onExit}><IconMiniPlayer /></button>
+        <Progress snap={props.snap} position={props.position} run={props.run} line />
       </div>
-
-      <div class="side-controls">
-        <span class="player-time">
-          {formatTime(realTime(props.position, props.snap))}
-          <span class="player-time-total"> / {formatTime(realTime(props.snap.duration, props.snap))}</span>
-        </span>
-        <button
-          classList={{ "icon-btn": true, active: props.expanded }}
-          title={tr.lyricsAndNowPlaying}
-          onClick={props.onExpand}
-          disabled={!props.snap.track}
-        >
-          <IconLyrics />
-        </button>
-        <QueueButton snap={props.snap} run={props.run} />
-        <SleepButton snap={props.snap} run={props.run} />
-        <DeviceButton />
-        <EqButton />
-        <Volume snap={props.snap} run={props.run} />
+      <div classList={{ "mini-expanded": true, active: props.expanded }}>
+        <header class="mini-header">
+          <span class="mini-brand"><span class="mini-brand-mark">V</span> VELOLY</span>
+          <div class="mini-header-actions">
+            <button class="mini-exit" title={tr.exitMiniPlayer} aria-label={tr.exitMiniPlayer} onClick={props.onExit}><IconMiniPlayer /></button>
+            <button class="mini-collapse" aria-label={tr.collapseMiniPlayer} disabled={props.resizing} onClick={props.onToggleExpanded}><IconChevronDown /></button>
+          </div>
+        </header>
+        <div class="mini-expanded-track">
+          <button class="mini-expanded-art" title={tr.openNowPlaying} onClick={props.onExpand}><Cover track={props.snap.track} size="md" /></button>
+          <div class="mini-expanded-meta">
+            <div class="mini-track-title">{props.snap.track?.title ?? tr.nothingPlaying}</div>
+            <div class="mini-track-artist">{props.artists?.map((a) => a.name).join(", ") || props.snap.track?.artist || "Veloly"}</div>
+            <div class="mini-track-album">{props.snap.track?.album ?? ""}</div>
+          </div>
+          <LikeButton track={props.snap.track} class="mini-like" />
+        </div>
+        <Progress snap={props.snap} position={props.position} run={props.run} />
+        <div class="mini-expanded-transport"><Transport snap={props.snap} run={props.run} playing={props.snap.status === "playing"} /></div>
+        <div class="mini-expanded-volume"><Volume snap={props.snap} run={props.run} /></div>
       </div>
-    </footer>
+    </section>
   );
 }
 
@@ -314,6 +407,15 @@ export function NowPlaying(props: { snap: Snapshot; position: number; run: Run; 
   const [lyricsFailed, setLyricsFailed] = createSignal(false);
   /** L'utilisateur peut toujours afficher ou replier les paroles. */
   const [lyricsMode, setLyricsMode] = createSignal(true);
+  const [lyricsFullscreen, setLyricsFullscreen] = createSignal(false);
+  const leaveLyricsFullscreen = () => {
+    if (!lyricsFullscreen()) return;
+    setLyricsFullscreen(false);
+    void api.setLyricsFullscreen(false).catch(() => {});
+  };
+  createEffect(on([lyricsMode, leaving], ([open, isLeaving]) => {
+    if ((!open || isLeaving) && lyricsFullscreen()) leaveLyricsFullscreen();
+  }));
   onMount(() => {
     // Les paroles se replient automatiquement en entrant dans une fenêtre compacte. Le bouton
     // reste disponible et un agrandissement ne les rouvre pas sans action de l'utilisateur.
@@ -322,6 +424,22 @@ export function NowPlaying(props: { snap: Snapshot; position: number; run: Run; 
     adapt();
     compact.addEventListener("change", adapt);
     onCleanup(() => compact.removeEventListener("change", adapt));
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "F11" && lyricsMode()) {
+        event.preventDefault();
+        const next = !lyricsFullscreen();
+        void api.setLyricsFullscreen(next).then(() => setLyricsFullscreen(next)).catch(() => {});
+      } else if (event.key === "Escape" && lyricsFullscreen()) {
+        event.preventDefault();
+        leaveLyricsFullscreen();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    onCleanup(() => {
+      window.removeEventListener("keydown", onKeyDown);
+      leaveLyricsFullscreen();
+    });
   });
 
   /**
@@ -411,7 +529,7 @@ export function NowPlaying(props: { snap: Snapshot; position: number; run: Run; 
   return (
     <div
       ref={root}
-      classList={{ nowplaying: true, leaving: props.leaving, "lyrics-mode": lyricsMode() }}
+      classList={{ nowplaying: true, leaving: props.leaving, "lyrics-mode": lyricsMode(), "lyrics-fullscreen": lyricsFullscreen() }}
       role="dialog"
       aria-label={tr.nowPlaying}
       onTouchStart={onTouchStart}
@@ -506,7 +624,31 @@ function LyricsView(props: { lyrics: Lyrics | null | undefined; failed: boolean;
 
   // Les bases de paroles se contredisent parfois d'une seconde : réglage à la main, par morceau.
   const [shift, setShift] = createSignal(0);
-  createEffect(on(() => props.trackId, (id) => setShift(id ? readOffset(id) : 0)));
+  const [translated, setTranslated] = createSignal<string[] | null>(null);
+  const [translating, setTranslating] = createSignal(false);
+  createEffect(on(() => props.trackId, (id) => {
+    setShift(id ? readOffset(id) : 0);
+    setTranslated(null);
+    setTranslating(false);
+  }));
+  const toggleTranslate = async () => {
+    if (translated()) {
+      setTranslated(null);
+      return;
+    }
+    const list = lines();
+    if (!list.length || translating()) return;
+    setTranslating(true);
+    try {
+      const target = lang() === "fr" ? "fr" : "en";
+      const result = await api.translateLyrics(list.map((l) => l.text), target);
+      setTranslated(result);
+    } catch {
+      setTranslated(null);
+    } finally {
+      setTranslating(false);
+    }
+  };
   const nudge = (delta: number) => {
     const v = delta === 0 ? 0 : Math.round((shift() + delta) * 10) / 10;
     setShift(v);
@@ -679,6 +821,9 @@ function LyricsView(props: { lyrics: Lyrics | null | undefined; failed: boolean;
                     }}
                   </For>
                 </Show>
+                <Show when={translated()?.[i()]}>
+                  {(trLine) => <span class="lyric-translation">{trLine()}</span>}
+                </Show>
               </button>
             )}
           </For>
@@ -693,6 +838,15 @@ function LyricsView(props: { lyrics: Lyrics | null | undefined; failed: boolean;
           </button>
           <button class="icon-btn" title={tr.lyricsLate} onClick={() => nudge(0.1)}>
             <IconPlus />
+          </button>
+          <button
+            class="lyrics-sync-value"
+            classList={{ active: !!translated() }}
+            title={tr.translateLyrics}
+            disabled={translating()}
+            onClick={() => void toggleTranslate()}
+          >
+            {translating() ? tr.translatingLyrics : translated() ? tr.hideTranslation : tr.translateLyrics}
           </button>
         </div>
       </Show>

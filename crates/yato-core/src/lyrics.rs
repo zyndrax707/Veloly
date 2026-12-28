@@ -34,6 +34,16 @@ const NETEASE_TOLERANCE: f64 = 3.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LyricSearchHit {
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub duration: Option<f64>,
+    pub snippet: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Lyrics {
     /// Lignes horodatées, triées. Vide si seules les paroles simples existent.
     pub lines: Vec<Line>,
@@ -113,6 +123,112 @@ impl LyricsClient {
     pub async fn retry(&self, track: &Track) -> Result<Option<Lyrics>> {
         self.cache.lock().remove(&track.id);
         self.fetch(track).await
+    }
+
+    /// Recherche des morceaux à partir d'un extrait de paroles via LRCLIB.
+    pub async fn search_by_lyrics(&self, query: &str) -> Result<Vec<LyricSearchHit>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SearchRecord {
+            track_name: String,
+            artist_name: String,
+            album_name: Option<String>,
+            duration: Option<f64>,
+            plain_lyrics: Option<String>,
+            synced_lyrics: Option<String>,
+        }
+        let q = query.trim();
+        if q.len() < 3 {
+            return Ok(Vec::new());
+        }
+        let records: Vec<SearchRecord> = self
+            .client
+            .get(format!("{API}/search"))
+            .query(&[("q", q)])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let needle = q.to_lowercase();
+        let mut hits = Vec::new();
+        for r in records.into_iter().take(15) {
+            let source = r.plain_lyrics.as_deref().or(r.synced_lyrics.as_deref());
+            let snippet = source.and_then(|text| {
+                text.lines()
+                    .find(|line| line.to_lowercase().contains(&needle))
+                    .or_else(|| text.lines().find(|line| !line.trim().is_empty()))
+                    .map(|l| l.trim().chars().take(120).collect::<String>())
+            });
+            hits.push(LyricSearchHit {
+                title: r.track_name,
+                artist: r.artist_name,
+                album: r.album_name,
+                duration: r.duration,
+                snippet,
+            });
+        }
+        Ok(hits)
+    }
+
+    /// Traduit des lignes de paroles vers `target_lang` (ex. `"fr"` ou `"en"`) via MyMemory.
+    pub async fn translate_lines(&self, lines: &[String], target_lang: &str) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct MmData {
+            #[serde(rename = "translatedText")]
+            translated_text: String,
+        }
+        #[derive(Deserialize)]
+        struct MmResp {
+            #[serde(rename = "responseData")]
+            response_data: MmData,
+        }
+        let lang = if target_lang.eq_ignore_ascii_case("fr") { "fr" } else { "en" };
+        let pair = format!("autodetect|{lang}");
+        let mut out = vec![String::new(); lines.len()];
+        // Regrouper par paquets de <= 400 caractères pour rester rapide et fiable.
+        let mut i = 0;
+        while i < lines.len() {
+            let mut batch_idx = Vec::new();
+            let mut batch_text = String::new();
+            while i < lines.len() {
+                let line = lines[i].trim();
+                if line.is_empty() {
+                    i += 1;
+                    continue;
+                }
+                let extra = line.len() + if batch_text.is_empty() { 0 } else { 1 };
+                if !batch_text.is_empty() && batch_text.len() + extra > 400 {
+                    break;
+                }
+                if !batch_text.is_empty() {
+                    batch_text.push('\n');
+                }
+                batch_text.push_str(line);
+                batch_idx.push(i);
+                i += 1;
+            }
+            if batch_text.is_empty() {
+                continue;
+            }
+            let res: MmResp = self
+                .client
+                .get("https://api.mymemory.translated.net/get")
+                .query(&[("q", batch_text.as_str()), ("langpair", pair.as_str())])
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            let translated: Vec<&str> = res.response_data.translated_text.lines().collect();
+            for (k, &orig_idx) in batch_idx.iter().enumerate() {
+                out[orig_idx] = translated
+                    .get(k)
+                    .map(|s| s.trim().to_owned())
+                    .unwrap_or_else(|| lines[orig_idx].clone());
+            }
+        }
+        Ok(out)
     }
 
     /// Toutes les paroles LRCLIB compatibles : recherche exacte et recherche large, en parallèle.

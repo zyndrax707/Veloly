@@ -183,6 +183,14 @@ export interface LyricLine {
   words: LyricWord[];
 }
 
+export interface LyricSearchHit {
+  title: string;
+  artist: string;
+  album: string | null;
+  duration: number | null;
+  snippet: string | null;
+}
+
 export interface Lyrics {
   lines: LyricLine[];
   plain: string | null;
@@ -263,6 +271,8 @@ export interface Settings {
   crossfade: number;
   /** Reprendre l'écoute au lancement. */
   resume: boolean;
+  /** Radio automatique infinie à la fin de la file. */
+  autoplay: boolean;
   /** Ne lire que les fichiers audio disponibles sur cet appareil. */
   offlineOnly: boolean;
   /** Publier facultativement le morceau en cours dans le statut Discord. */
@@ -403,6 +413,8 @@ export const api = {
   importAudioFiles: (paths: string[]) => invoke<AudioImportReport>("import_audio_files", { paths }),
   removeFolder: (path: string) => invoke<number>("remove_folder", { path }),
   rescan: () => invoke<number>("rescan"),
+  editTrackTags: (path: string, title: string, artist: string, album: string | null) =>
+    invoke<number>("edit_track_tags", { path, title, artist, album }),
   downloadTrack: (track: Track) => invoke<DownloadResult>("download_track", { track }),
   listDownloads: () => invoke<DownloadedEntry[]>("list_downloads"),
   removeDownload: (trackId: string) => invoke<boolean>("remove_download", { trackId }),
@@ -414,6 +426,7 @@ export const api = {
   featured: (source: string) => invoke<Track[]>("featured", { source }),
   /** Sections de Découvrir, tout de suite (cache) ; les sections recalculées arrivent par `onDiscoverSection`. */
   discover: (force = false) => invoke<DiscoverSection[]>("discover", { force, offset: utcOffset() }),
+  autoplayRadio: (track: Track) => invoke<Track[]>("autoplay_radio", { track }),
   onDiscoverSection: (cb: (s: DiscoverSection) => void): Promise<UnlistenFn> =>
     listen<DiscoverSection>("discover-section", (e) => cb(e.payload)),
   playQueue: (tracks: Track[], index: number) => invoke<Snapshot>("play_queue", { tracks, index }),
@@ -435,6 +448,8 @@ export const api = {
   warm: (tracks: Track[]) => invoke<void>("warm", { tracks }),
   lyrics: (track: Track) => invoke<Lyrics | null>("lyrics", { track }),
   retryLyrics: (track: Track) => invoke<Lyrics | null>("retry_lyrics", { track }),
+  searchByLyrics: (query: string) => invoke<LyricSearchHit[]>("search_by_lyrics", { query }),
+  translateLyrics: (lines: string[], targetLang: string) => invoke<string[]>("translate_lyrics", { lines, targetLang }),
   artist: (ref: ArtistRef) => invoke<ArtistPage>("artist", { id: ref.id ?? null, name: ref.name }),
   album: (ref: AlbumRef) => invoke<AlbumPage>("album", { id: ref.id ?? null, title: ref.title, artist: ref.artist ?? null }),
   trackArtists: (track: Track) => invoke<ArtistRef[]>("track_artists", { track }),
@@ -473,6 +488,9 @@ export const api = {
   onCollection: (cb: (c: Collection) => void): Promise<UnlistenFn> => listen<Collection>("collection", (e) => cb(e.payload)),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (value: Settings) => invoke<Settings>("set_settings", { value }),
+  setMiniPlayer: (enabled: boolean) => invoke<void>("set_mini_player", { enabled }),
+  setMiniPlayerExpanded: (expanded: boolean) => invoke<void>("set_mini_player_expanded", { expanded }),
+  setLyricsFullscreen: (enabled: boolean) => invoke<void>("set_lyrics_fullscreen", { enabled }),
   setDiscordPresence: (payload: DiscordPresencePayload) => invoke<void>("set_discord_presence", { payload }),
   setOfflineMode: (enabled: boolean) => invoke<Settings>("set_offline_mode", { enabled }),
   outputDevices: () => invoke<OutputDevices>("output_devices"),

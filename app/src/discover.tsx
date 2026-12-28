@@ -128,6 +128,7 @@ export function DiscoverView(props: {
   return (
     <>
       {props.children}
+      <MoodMixesSection snap={props.snap} onPlay={props.onPlay} onError={props.onError} />
       <Show when={newcomer()}>
         <div class="discover-welcome">
           <h2>{t.welcomeTitle}</h2>
@@ -138,6 +139,98 @@ export function DiscoverView(props: {
         <For each={homeLayout().order}>{(id) => configurableSection(id)}</For>
       </Show>
     </>
+  );
+}
+
+type MoodId = "chill" | "focus" | "workout" | "night";
+
+const MOODS: { id: MoodId; query: string; label: () => string }[] = [
+  { id: "chill", query: "chill lofi acoustic relax", label: () => t.moodChill },
+  { id: "focus", query: "instrumental focus study ambient", label: () => t.moodFocus },
+  { id: "workout", query: "workout gym energy hits", label: () => t.moodWorkout },
+  { id: "night", query: "late night synthwave slow", label: () => t.moodNight },
+];
+
+const moodCache = new Map<MoodId, Track[]>();
+
+function MoodMixesSection(props: {
+  snap: Snapshot;
+  onPlay: (tracks: Track[], index: number) => void;
+  onError: (e: unknown) => void;
+}) {
+  const [selected, setSelected] = createSignal<MoodId | null>(null);
+  const [tracks, setTracks] = createSignal<Track[]>([]);
+  const [loading, setLoading] = createSignal(false);
+
+  const pick = async (mood: (typeof MOODS)[number]) => {
+    if (selected() === mood.id) {
+      setSelected(null);
+      setTracks([]);
+      return;
+    }
+    setSelected(mood.id);
+    const cached = moodCache.get(mood.id);
+    if (cached) {
+      setTracks(cached);
+      return;
+    }
+    setLoading(true);
+    try {
+      const results = await api.search(mood.query, "deezer");
+      const list = results.slice(0, 16);
+      moodCache.set(mood.id, list);
+      if (selected() === mood.id) setTracks(list);
+    } catch (e) {
+      props.onError(e);
+    } finally {
+      if (selected() === mood.id) setLoading(false);
+    }
+  };
+
+  return (
+    <section class="section mood-section">
+      <h2 class="section-title">
+        {t.moodMixes}
+        <Show when={selected() && tracks().length > 0}>
+          <button class="link-btn section-link mix-play" onClick={() => props.onPlay(tracks(), 0)}>
+            <IconPlay size={14} /> {t.playMix}
+          </button>
+        </Show>
+      </h2>
+      <div class="mood-chips" role="tablist" aria-label={t.moodMixes}>
+        <For each={MOODS}>
+          {(m) => (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={selected() === m.id}
+              classList={{ "mood-chip": true, active: selected() === m.id }}
+              onClick={() => void pick(m)}
+            >
+              {m.label()}
+            </button>
+          )}
+        </For>
+      </div>
+      <Show when={selected()}>
+        <Show when={!loading()} fallback={<Placeholder />}>
+          <Show when={tracks().length > 0}>
+            <Carousel>
+              <For each={tracks()}>
+                {(tr, i) => (
+                  <TrackCard
+                    track={tr}
+                    index={i()}
+                    playing={props.snap.track?.id === tr.id}
+                    onPlay={() => props.onPlay(tracks(), i())}
+                  />
+                )}
+              </For>
+            </Carousel>
+          </Show>
+        </Show>
+      </Show>
+    </section>
   );
 }
 

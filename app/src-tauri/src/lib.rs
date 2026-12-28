@@ -364,6 +364,23 @@ async fn rescan(state: State<'_, AppState>) -> Res<usize> {
     with_library(&state, |lib| lib.rescan()).await
 }
 
+#[tauri::command]
+async fn edit_track_tags(
+    state: State<'_, AppState>,
+    path: PathBuf,
+    title: String,
+    artist: String,
+    album: Option<String>,
+) -> Res<usize> {
+    let target = path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        yato_core::sources::local::write_tags(&target, &title, &artist, album.as_deref(), None)
+    })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))??;
+    with_library(&state, |lib| lib.rescan()).await
+}
+
 // ---------- Téléchargements 100 % locaux ----------
 
 #[derive(serde::Serialize)]
@@ -810,6 +827,40 @@ fn clear_stats(state: State<'_, AppState>) -> Res<()> {
 /// ou vide en attendant). Si le cache a vieilli, elles sont recalculées en arrière-plan et
 /// arrivent une à une par l'événement `discover-section`. `offset` : décalage de l'heure locale
 /// sur UTC, en minutes (le choix des sections change à minuit).
+async fn fetch_radio_tracks(deezer: &DeezerSource, track: &Track, exclude: &HashSet<String>, limit: usize) -> Vec<Track> {
+    let mut artist_id = track
+        .artists
+        .first()
+        .and_then(|a| a.id.clone())
+        .filter(|id| !id.is_empty());
+    if artist_id.is_none() {
+        let name = track.artists.first().map_or(track.artist.as_str(), |a| a.name.as_str());
+        if !name.trim().is_empty() && !name.eq_ignore_ascii_case("Unknown artist") {
+            artist_id = deezer.find_artist_id(name).await.ok().flatten();
+        }
+    }
+    let Some(id) = artist_id else {
+        return Vec::new();
+    };
+    let mut candidates = deezer.artist_radio(&id, limit + 8).await.unwrap_or_default();
+    if candidates.is_empty() {
+        candidates = deezer.artist_top(&id, limit + 5).await.unwrap_or_default();
+    }
+    let mut seen = exclude.clone();
+    seen.insert(track.id.clone());
+    candidates
+        .into_iter()
+        .filter(|t| seen.insert(t.id.clone()))
+        .take(limit)
+        .collect()
+}
+
+#[tauri::command]
+async fn autoplay_radio(state: State<'_, AppState>, track: Track) -> Res<Vec<Track>> {
+    let exclude: HashSet<String> = state.controller.snapshot().up_next.into_iter().map(|q| q.track.id).collect();
+    Ok(fetch_radio_tracks(&state.deezer, &track, &exclude, 15).await)
+}
+
 #[tauri::command]
 fn discover(app: tauri::AppHandle, state: State<'_, AppState>, force: bool, offset: i32) -> Vec<Section> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
@@ -853,6 +904,122 @@ fn clear_recent_searches(state: State<'_, AppState>) -> Res<Vec<String>> {
 }
 
 // ---------- Réglages ----------
+
+#[cfg(desktop)]
+static MINI_PLAYER_BOUNDS: std::sync::OnceLock<Mutex<Option<(i32, i32, u32, u32)>>> =
+    std::sync::OnceLock::new();
+
+#[tauri::command]
+fn set_mini_player(app: tauri::AppHandle, enabled: bool) -> Res<()> {
+    #[cfg(desktop)]
+    {
+        if let Some(window) = app.get_webview_window("main") {
+            if enabled {
+                let saved = MINI_PLAYER_BOUNDS.get_or_init(|| Mutex::new(None));
+                if saved.lock().is_none() {
+                    if let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) {
+                        *saved.lock() = Some((position.x, position.y, size.width, size.height));
+                    }
+                }
+                let _ = window.set_always_on_top(true);
+                let _ = window.set_decorations(false);
+                let _ = window.set_shadow(false);
+                let _ = window.set_resizable(false);
+                let _ = window.set_min_size(Some(tauri::LogicalSize::new(408.0, 72.0)));
+                set_widget_bounds(&window, 430.0, 72.0);
+            } else {
+                let _ = window.set_always_on_top(false);
+                let _ = window.set_decorations(true);
+                let _ = window.set_shadow(true);
+                let _ = window.set_resizable(true);
+                let _ = window.set_min_size(Some(tauri::LogicalSize::new(880.0, 560.0)));
+                if let Some((x, y, width, height)) = MINI_PLAYER_BOUNDS
+                    .get_or_init(|| Mutex::new(None))
+                    .lock()
+                    .take()
+                {
+                    let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+                    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+                } else {
+                    let _ = window.set_size(tauri::LogicalSize::new(1240.0, 780.0));
+                    let _ = window.center();
+                }
+            }
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = (app, enabled);
+    Ok(())
+}
+
+/// Keeps the compact widget attached to the lower-right corner, above the Windows taskbar.
+#[cfg(desktop)]
+fn set_widget_bounds(window: &tauri::WebviewWindow, width: f64, height: f64) {
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let scale = monitor.scale_factor();
+        let monitor_x = monitor.position().x as f64 / scale;
+        let monitor_y = monitor.position().y as f64 / scale;
+        let monitor_width = monitor.size().width as f64 / scale;
+        let monitor_height = monitor.size().height as f64 / scale;
+        let x = monitor_x + monitor_width - width - 18.0;
+        // Leave the taskbar and a small breathing space visible below the widget.
+        let bottom = monitor_y + monitor_height - 58.0;
+        let _ = window.set_size(tauri::LogicalSize::new(width, height));
+        let _ = window.set_position(tauri::LogicalPosition::new(x, bottom - height));
+    } else {
+        let _ = window.set_size(tauri::LogicalSize::new(width, height));
+        let _ = window.center();
+    }
+}
+
+#[tauri::command]
+async fn set_mini_player_expanded(app: tauri::AppHandle, expanded: bool) -> Res<()> {
+    #[cfg(desktop)]
+    if let Some(window) = app.get_webview_window("main") {
+        let width = 430.0;
+        let target_height = if expanded { 268.0 } else { 72.0 };
+        let start_height = window
+            .inner_size()
+            .map(|size| size.height as f64 / window.scale_factor().unwrap_or(1.0))
+            .unwrap_or(if expanded { 72.0 } else { 268.0 });
+        if let Ok(Some(monitor)) = window.current_monitor() {
+            let scale = monitor.scale_factor();
+            let monitor_x = monitor.position().x as f64 / scale;
+            let monitor_y = monitor.position().y as f64 / scale;
+            let monitor_width = monitor.size().width as f64 / scale;
+            let monitor_height = monitor.size().height as f64 / scale;
+            let x = monitor_x + monitor_width - width - 18.0;
+            let bottom = monitor_y + monitor_height - 58.0;
+            // Ease-out resize mirrors the reference flyout: its lower edge stays anchored.
+            for frame in 1..=18 {
+                let t = frame as f64 / 18.0;
+                let eased = 1.0 - (1.0 - t).powi(3);
+                let height = start_height + (target_height - start_height) * eased;
+                let _ = window.set_size(tauri::LogicalSize::new(width, height));
+                let _ = window.set_position(tauri::LogicalPosition::new(x, bottom - height));
+                tokio::time::sleep(Duration::from_millis(12)).await;
+            }
+            let _ = window.set_size(tauri::LogicalSize::new(width, target_height));
+            let _ = window.set_position(tauri::LogicalPosition::new(x, bottom - target_height));
+        } else {
+            let _ = window.set_size(tauri::LogicalSize::new(width, target_height));
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = (app, expanded);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_lyrics_fullscreen(app: tauri::AppHandle, enabled: bool) -> Res<()> {
+    #[cfg(desktop)]
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_fullscreen(enabled);
+    }
+    #[cfg(not(desktop))]
+    let _ = (app, enabled);
+    Ok(())
+}
 
 #[tauri::command]
 fn get_settings(state: State<'_, AppState>) -> Settings {
@@ -1208,6 +1375,16 @@ async fn retry_lyrics(state: State<'_, AppState>, track: Track) -> Res<Option<Ly
     state.lyrics.retry(&track).await
 }
 
+#[tauri::command]
+async fn search_by_lyrics(state: State<'_, AppState>, query: String) -> Res<Vec<yato_core::lyrics::LyricSearchHit>> {
+    state.lyrics.search_by_lyrics(&query).await
+}
+
+#[tauri::command]
+async fn translate_lyrics(state: State<'_, AppState>, lines: Vec<String>, target_lang: String) -> Res<Vec<String>> {
+    state.lyrics.translate_lines(&lines, &target_lang).await
+}
+
 /// État de yt-dlp (installation, mise à jour…).
 #[tauri::command]
 fn ytdlp_status(state: State<'_, AppState>) -> YtDlpStatus {
@@ -1425,10 +1602,48 @@ pub fn run() {
                 let mut recorded: Option<String> = None;
                 let mut saved: Option<Session> = None;
                 let mut saved_at = std::time::Instant::now();
+                let mut radio_for: Option<String> = None;
                 loop {
                     interval.tick().await;
                     controller.tick().await;
                     let snap = controller.snapshot();
+
+                    // Radio automatique infinie : quand la file arrive au bout, ajoute des titres
+                    // similaires via Deezer Artist Radio sans bloquer la boucle d'état.
+                    if snap.status == yato_core::Status::Playing
+                        && snap.repeat == Repeat::Off
+                        && snap.up_next.is_empty()
+                        && snap.upcoming.is_empty()
+                    {
+                        let (autoplay_on, offline_on) = {
+                            let prefs = state.settings.lock();
+                            (prefs.autoplay, prefs.offline_only)
+                        };
+                        if autoplay_on && !offline_on {
+                            if let Some(track) = snap.track.clone() {
+                                if radio_for.as_deref() != Some(track.id.as_str()) {
+                                    radio_for = Some(track.id.clone());
+                                    let deezer = state.deezer.clone();
+                                    let ctrl = controller.clone();
+                                    tauri::async_runtime::spawn(async move {
+                                        let exclude: HashSet<String> = ctrl
+                                            .snapshot()
+                                            .up_next
+                                            .into_iter()
+                                            .map(|q| q.track.id)
+                                            .collect();
+                                        let tracks = fetch_radio_tracks(&deezer, &track, &exclude, 15).await;
+                                        if !tracks.is_empty() {
+                                            let cur = ctrl.snapshot();
+                                            if cur.up_next.is_empty() && cur.upcoming.is_empty() {
+                                                ctrl.enqueue(tracks, false);
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    }
                     if last.as_ref() != Some(&snap) {
                         if let Some(media) = &media {
                             let _ = media.send(snap.clone());
@@ -1498,6 +1713,7 @@ pub fn run() {
             import_audio_files,
             remove_folder,
             rescan,
+            edit_track_tags,
             download_track,
             list_downloads,
             remove_download,
@@ -1506,6 +1722,7 @@ pub fn run() {
             search,
             featured,
             discover,
+            autoplay_radio,
             play_queue,
             play_index,
             toggle,
@@ -1518,6 +1735,8 @@ pub fn run() {
             warm,
             lyrics,
             retry_lyrics,
+            search_by_lyrics,
+            translate_lyrics,
             artist,
             album,
             track_artists,
@@ -1552,6 +1771,9 @@ pub fn run() {
             import_playlist,
             get_settings,
             set_settings,
+            set_mini_player,
+            set_mini_player_expanded,
+            set_lyrics_fullscreen,
             discord_presence::set_discord_presence,
             set_offline_mode,
             audio_levels,

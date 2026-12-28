@@ -840,12 +840,16 @@ impl Controller {
         }
     }
 
-    /// À appeler régulièrement (4 fois par seconde) : enchaîne les morceaux, et lance le fondu
-    /// enchaîné quelques secondes avant la fin.
+    /// À appeler régulièrement (4 fois par seconde) : enchaîne les morceaux sans blanc (gapless),
+    /// et lance le fondu enchaîné quelques secondes avant la fin (sauf sur les albums continus/live
+    /// où le gapless préserve la transition naturelle).
     pub async fn tick(self: &Arc<Self>) {
+        /// Avance (en secondes) pour pré-ouvrir le morceau suivant sur le lecteur en attente.
+        const PRELOAD_LEAD: f64 = 1.5;
         enum Action {
             Ended,
             Fade(Target),
+            Gapless(Target),
         }
         let action = {
             let mut st = self.state.lock();
@@ -863,13 +867,29 @@ impl Controller {
                     st.status = Status::Idle;
                     Some(Action::Ended)
                 }
-            } else if st.crossfade > 0.0 && st.repeat != Repeat::One {
+            } else if st.repeat != Repeat::One {
                 let remaining = st.duration.map(|d| d - self.position(&st));
-                let long_enough = st.duration.is_some_and(|d| d > st.crossfade * 3.0);
-                match (remaining, st.next_target(st.repeat == Repeat::All)) {
-                    (Some(r), Some(n)) if long_enough && r <= st.crossfade && st.no_fade_for != Some(n) => {
-                        st.fading = true;
-                        Some(Action::Fade(n))
+                let next = st.next_target(st.repeat == Repeat::All);
+                let current_track = st.current_track().cloned();
+                match (remaining, next) {
+                    (Some(r), Some(n)) if st.no_fade_for != Some(n) => {
+                        let next_track = st.track_of(n);
+                        let is_continuous_album = current_track
+                            .as_ref()
+                            .zip(next_track.as_ref())
+                            .is_some_and(|(cur, nxt)| same_album_continuous(cur, nxt));
+                        let want_fade = st.crossfade > 0.0
+                            && !is_continuous_album
+                            && st.duration.is_some_and(|d| d > st.crossfade * 3.0);
+                        if want_fade && r <= st.crossfade + PRELOAD_LEAD {
+                            st.fading = true;
+                            Some(Action::Fade(n))
+                        } else if !want_fade && r <= PRELOAD_LEAD {
+                            st.fading = true;
+                            Some(Action::Gapless(n))
+                        } else {
+                            None
+                        }
                     }
                     _ => None,
                 }
@@ -882,8 +902,93 @@ impl Controller {
                 let _ = self.advance().await;
             }
             Some(Action::Fade(next)) => self.crossfade_to(next).await,
+            Some(Action::Gapless(next)) => self.gapless_to(next).await,
             None => {}
         }
+    }
+
+    /// Transition sans blanc (gapless) : pré-ouvre le morceau suivant sur l'autre lecteur en
+    /// avance, attend exactement la fin du morceau courant, puis bascule instantanément.
+    async fn gapless_to(self: &Arc<Self>, next: Target) {
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let (from, to) = (self.active(), 1 - self.active());
+        let Some(track) = self.state.lock().track_of(next) else {
+            self.state.lock().fading = false;
+            return;
+        };
+        self.players[to].stop();
+        self.players[to].pause();
+        self.players[to].set_volume(perceptual(self.state.lock().volume));
+
+        let opened = self.open(&track, generation, to, false).await;
+        if self.generation.load(Ordering::SeqCst) != generation {
+            if self.active() == from {
+                self.players[to].stop();
+            }
+            return;
+        }
+        let duration = match opened {
+            Ok(o) => o.duration,
+            Err(_) => {
+                let mut st = self.state.lock();
+                st.fading = false;
+                st.no_fade_for = Some(next);
+                return;
+            }
+        };
+        self.players[to].pause();
+
+        let fade = self.fade_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let this = self.clone();
+        tokio::spawn(async move {
+            loop {
+                if this.fade_generation.load(Ordering::SeqCst) != fade
+                    || this.generation.load(Ordering::SeqCst) != generation
+                {
+                    if this.active() == from {
+                        this.players[to].stop();
+                    }
+                    return;
+                }
+                if this.players[from].empty() {
+                    break;
+                }
+                let remaining = {
+                    let st = this.state.lock();
+                    if st.status != Status::Playing {
+                        return;
+                    }
+                    st.duration.map(|d| d - this.position(&st))
+                };
+                match remaining {
+                    Some(r) if r <= 0.04 => break,
+                    Some(r) => tokio::time::sleep(Duration::from_secs_f64((r - 0.02).clamp(0.01, 0.05))).await,
+                    None => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+            let mut st = this.state.lock();
+            if this.fade_generation.load(Ordering::SeqCst) != fade
+                || this.generation.load(Ordering::SeqCst) != generation
+            {
+                if this.active() == from {
+                    this.players[to].stop();
+                }
+                return;
+            }
+            let vol = perceptual(st.volume);
+            this.players[to].set_volume(vol);
+            this.players[to].play();
+            this.active.store(to, Ordering::SeqCst);
+            this.players[from].stop();
+            st.commit(next, track.clone());
+            st.offset = 0.0;
+            st.duration = duration.map(|d| d.as_secs_f64()).or(track.duration);
+            st.status = Status::Playing;
+            st.fading = false;
+            st.error = None;
+            st.no_fade_for = None;
+            this.prefetch_next(&st);
+        });
     }
 
     /// Fondu enchaîné : le morceau `next` démarre sur l'autre lecteur, monte pendant que
@@ -900,41 +1005,62 @@ impl Controller {
         self.players[to].set_volume(0.0);
 
         let opened = self.open(&track, generation, to, false).await;
-        // Vérifié sous le verrou de l'état : une pause ne peut pas se glisser avant qu'on le modifie.
+        let (duration, seconds, wait_before_fade) = {
+            let mut st = self.state.lock();
+            if self.generation.load(Ordering::SeqCst) != generation {
+                // L'utilisateur a changé de morceau ou mis en pause entre-temps.
+                if self.active() == from {
+                    self.players[to].stop();
+                }
+                return;
+            }
+            let duration = match opened {
+                Ok(o) => o.duration,
+                Err(_) => {
+                    st.fading = false;
+                    st.no_fade_for = Some(next);
+                    return;
+                }
+            };
+            let remaining = st.duration.map(|d| d - self.position(&st));
+            let wait = remaining.map(|r| (r - st.crossfade).max(0.0)).unwrap_or(0.0);
+            let seconds = st.crossfade.max(0.5);
+            (duration, seconds, wait)
+        };
+
+        if wait_before_fade > 0.02 {
+            self.players[to].pause();
+            tokio::time::sleep(Duration::from_secs_f64(wait_before_fade)).await;
+            if self.generation.load(Ordering::SeqCst) != generation {
+                if self.active() == from {
+                    self.players[to].stop();
+                }
+                return;
+            }
+            self.players[to].play();
+        }
+
         let mut st = self.state.lock();
         if self.generation.load(Ordering::SeqCst) != generation {
-            // L'utilisateur a changé de morceau ou mis en pause entre-temps.
             if self.active() == from {
                 self.players[to].stop();
             }
             return;
         }
-        let duration = match opened {
-            Ok(o) => o.duration,
-            Err(_) => {
-                st.fading = false;
-                st.no_fade_for = Some(next);
-                return;
-            }
-        };
-        let seconds = {
-            self.active.store(to, Ordering::SeqCst);
-            st.commit(next, track.clone());
-            st.offset = 0.0;
-            st.duration = duration.map(|d| d.as_secs_f64()).or(track.duration);
-            st.status = Status::Playing;
-            st.error = None;
-            st.no_fade_for = None;
-            self.prefetch_next(&st);
-            let seconds = st.crossfade.max(0.5);
-            drop(st);
-            seconds
-        };
+        self.active.store(to, Ordering::SeqCst);
+        st.commit(next, track.clone());
+        st.offset = 0.0;
+        st.duration = duration.map(|d| d.as_secs_f64()).or(track.duration);
+        st.status = Status::Playing;
+        st.error = None;
+        st.no_fade_for = None;
+        self.prefetch_next(&st);
+        drop(st);
 
         let fade = self.fade_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let this = self.clone();
         tokio::spawn(async move {
-            const STEP: Duration = Duration::from_millis(30);
+            const STEP: Duration = Duration::from_millis(15);
             let steps = ((seconds / STEP.as_secs_f64()) as u32).max(1);
             for k in 1..=steps {
                 tokio::time::sleep(STEP).await;
@@ -1044,6 +1170,33 @@ async fn reseek<S: Source + Send + 'static>(decoder: S, started: f64, start: Opt
     tokio::task::spawn_blocking(move || seek_to(decoder, Some(asked.unwrap_or(0.0))))
         .await
         .map_err(|e| Error::Other(e.to_string()))
+}
+
+/// Détecte deux pistes consécutives du même album (ex. album live) : le gapless préserve la
+/// transition continue au lieu de superposer un fondu enchaîné.
+pub fn same_album_continuous(current: &Track, next: &Track) -> bool {
+    let same_id = current
+        .album_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .zip(next.album_id.as_deref().filter(|s| !s.is_empty()))
+        .is_some_and(|(a, b)| a == b);
+    let same_name = current
+        .album
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .zip(next.album.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .is_some_and(|(a, b)| {
+            a.eq_ignore_ascii_case(b) && current.artist.eq_ignore_ascii_case(&next.artist)
+        });
+    if !(same_id || same_name) {
+        return false;
+    }
+    match (current.track_number, next.track_number) {
+        (Some(a), Some(b)) => b == a + 1 && current.disc_number == next.disc_number,
+        _ => true,
+    }
 }
 
 pub(crate) fn decode_file(path: &Path) -> Result<Decoder<BufReader<File>>> {

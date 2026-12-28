@@ -33,7 +33,8 @@ Veloly is an independent project based on [555](https://github.com/amonre555/555
 
 - Search and discover tracks, artists and albums using Deezer metadata and artwork, with audio streamed from YouTube Music. Spotify is supported as a playlist import source; it is not an audio provider in Veloly.
 - Browse artist and album pages, charts, recommendations, listening statistics and a yearly listening recap.
-- See lyrics when a provider has them. Veloly looks for lyrics from LRCLIB and NetEase when the lyrics view is opened; synchronized lyrics follow playback when timing data is available.
+- Find mood-based picks for Chill, Focus, Sport and Night in Discover, or enable infinite autoplay radio to queue similar tracks when the queue ends.
+- See lyrics when a provider has them. Veloly looks for lyrics from LRCLIB and NetEase when the lyrics view is opened; synchronized lyrics follow playback when timing data is available. You can request an English or French translation; the lyrics text is sent to MyMemory only when you choose Translate.
 - On desktop, use the optional Discord Rich Presence setting to show the playing track and progress in Discord.
 
 Online search, streaming, artwork, lyrics, playlist links and update checks need an internet connection. On desktop, YouTube playback requires `yt-dlp` installed on the computer; Veloly does not download or update it. Mobile playback uses the app's native YouTube stream path and does not require `yt-dlp`.
@@ -43,6 +44,7 @@ Online search, streaming, artwork, lyrics, playlist links and update checks need
 - Add your own audio files to the local library. Desktop can scan music folders; Android and iPhone/iPad can import files with the system file picker.
 - Play local files offline. **Offline mode filters playback to files already in your library**; Veloly does not download streamed tracks from YouTube, Deezer or Spotify for offline listening.
 - Like tracks, create playlists, add the same track more than once, sort playlists by title, album or duration, and reorder tracks with drag and drop. Reorder **Next Up** in the queue as well.
+- On a phone, swipe a track right to put it next or left to like it.
 - Import playlist links from Spotify, Deezer, YouTube Music or Veloly. Imported services are matched to tracks that Veloly can find; private or unavailable tracks may not import.
 - Share a Veloly playlist through a link. The link contains track metadata, not local audio files or file paths. Creating or opening a shared link requires internet access.
 - Export and restore a collection backup. Backups move playlists, liked tracks and listening history between devices; they do not continuously sync them.
@@ -51,7 +53,8 @@ Online search, streaming, artwork, lyrics, playlist links and update checks need
 ### Shape the sound and the interface
 
 - Adjust playback with a four-band equalizer, draggable frequency points, presets (including Vocal, Rock and Acoustic), radio and reverb effects, and playback speed.
-- Set a crossfade of up to 12 seconds, use the sleep timer, change the output device where supported, and control playback with customizable keyboard shortcuts.
+- Use gapless transitions for consecutive tracks from the same album, set a crossfade of up to 12 seconds, use the sleep timer, change the output device where supported, and control playback with customizable keyboard shortcuts.
+- On desktop, open the compact always-on-top mini-player and expand it for the seek bar and volume control. Press F11 in the lyrics view for fullscreen.
 - Choose a color from presets or the color wheel, preview it before applying, and toggle glow effects. Import CSS themes, write Custom CSS and preview or cancel a theme before applying it.
 - Adjust text size, contrast and motion, and choose which Discover sections appear and in what order.
 - Switch between English and French. A short interactive tour is available on first launch and can be replayed from Settings.

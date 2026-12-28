@@ -317,7 +317,7 @@ const cleanQuery = (q: unknown) => String(q).trim().split(/\s+/).join(" ");
 
 // Collection en mémoire (perdue au rechargement de la page).
 const coll: Collection = { liked: [], playlists: [], history: [], favoriteArtists: [], favoriteAlbums: [], viewedPages: [] };
-let settings: import("./api").Settings = { crossfade: 0, resume: true, offlineOnly: false, discordPresence: false, customization: { primaryColor: "#9718ed", secondaryColor: "#d17aff" }, outputProfiles: {}, outputDevice: null, fx: { preamp: 0, balance: 0, stereoWidth: 1, normalize: false, limiter: true, channelMode: "stereo", bass: 0, mid: 0, presence: 0, treble: 0, reverb: 0, speed: 1, radio: 0 } };
+let settings: import("./api").Settings = { crossfade: 0, resume: true, autoplay: true, offlineOnly: false, discordPresence: false, customization: { primaryColor: "#9718ed", secondaryColor: "#d17aff" }, outputProfiles: {}, outputDevice: null, fx: { preamp: 0, balance: 0, stereoWidth: 1, normalize: false, limiter: true, channelMode: "stereo", bass: 0, mid: 0, presence: 0, treble: 0, reverb: 0, speed: 1, radio: 0 } };
 let plCounter = 0;
 const copy = (): Collection => structuredClone(coll);
 const pl = (id: string) => {
@@ -514,11 +514,16 @@ const handlers: Record<string, (args: any) => unknown> = {
   previous: () => (state.index != null && state.index > 0 && playAt(state.index - 1), snap()),
   seek: ({ position }) => ((startedAt = performance.now() - position * 1000), (state.position = position), snap()),
   set_volume: ({ volume }) => ((state.volume = volume), snap()),
+  set_mini_player: () => null,
+  set_mini_player_expanded: () => null,
+  set_lyrics_fullscreen: () => null,
   player_state: () => snap(),
   queue: () => queue,
   prefetch: () => null,
   warm: () => null,
   lyrics: () => LYRICS,
+  search_by_lyrics: () => [],
+  translate_lyrics: ({ lines }) => lines,
   artist: ({ name }) => (demo !== null && name === DEMO.artist.name ? (DEMO.artist as ArtistPage) : demoArtist(name)),
   album: async ({ title }): Promise<AlbumPage> => {
     if (demo !== null && title === DEMO.album.title) return DEMO.album as AlbumPage;
@@ -531,6 +536,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     };
   },
   track_artists: ({ track }) => track.artists ?? [{ name: track.artist }],
+  autoplay_radio: async () => (tracks.length ? tracks.slice(0, 8) : []),
   ytdlp_status: () => ({ state: "ready" }),
   list_downloads: () => [],
   downloads_folder: () => "Veloly/Downloads",

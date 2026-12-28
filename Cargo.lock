@@ -6469,7 +6469,7 @@ dependencies = [
 
 [[package]]
 name = "yato"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "discord-rich-presence",
  "objc2",
@@ -6492,7 +6492,7 @@ dependencies = [
 
 [[package]]
 name = "yato-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
