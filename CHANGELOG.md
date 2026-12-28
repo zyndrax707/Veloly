@@ -18,6 +18,7 @@ What's new in Veloly, version by version. The latest is at the top.
 
 ### Bug fixes
 
+- The mobile player and navigation tabs no longer stay hidden after closing the on-screen keyboard.
 - Cancelling a pending track transition no longer lets it replace the track selected afterward.
 - The expanded mini-player keeps its volume slider visible at narrow window widths.
 

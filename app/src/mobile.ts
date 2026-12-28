@@ -55,17 +55,48 @@ if (native) {
 }
 
 /**
- * Clavier ouvert (la page rétrécit nettement) : onglets et mini-lecteur se cachent, pour laisser
- * la place aux résultats. Classe `kb-open` sur <html>.
+ * Clavier ouvert : onglets et mini-lecteur se cachent pour laisser de la place aux résultats.
+ * Sur mobile, le clavier redimensionne souvent `visualViewport` sans déclencher `window.resize`.
+ * On exige aussi le focus d'un champ éditable afin que les barres du navigateur ne soient pas
+ * confondues avec le clavier. Classe `kb-open` sur <html>.
  */
-let tallest = window.innerHeight;
-function watchKeyboard() {
-  tallest = Math.max(tallest, window.innerHeight);
-  document.documentElement.classList.toggle("kb-open", isMobile() && window.innerHeight < tallest * 0.78);
+let viewportBaseline = window.visualViewport?.height ?? window.innerHeight;
+let keyboardCheckTimer: number | undefined;
+
+function editableFieldFocused() {
+  const active = document.activeElement;
+  if (active instanceof HTMLTextAreaElement) return !active.disabled && !active.readOnly;
+  if (active instanceof HTMLInputElement) {
+    return !active.disabled && !active.readOnly && !["button", "checkbox", "color", "file", "hidden", "radio", "range", "reset", "submit"].includes(active.type);
+  }
+  return active instanceof HTMLElement && active.isContentEditable;
 }
-window.addEventListener("resize", watchKeyboard);
-// Rotation : la hauteur de référence change.
+
+function watchKeyboard() {
+  const visualHeight = window.visualViewport?.height ?? window.innerHeight;
+  const shrunkenBy = viewportBaseline - visualHeight;
+  const open = isMobile() && editableFieldFocused() && shrunkenBy > Math.max(120, viewportBaseline * 0.2);
+
+  document.documentElement.classList.toggle("kb-open", open);
+  if (!open) viewportBaseline = Math.max(viewportBaseline, visualHeight);
+}
+
+function scheduleKeyboardCheck() {
+  window.clearTimeout(keyboardCheckTimer);
+  keyboardCheckTimer = window.setTimeout(watchKeyboard, 100);
+}
+
+window.addEventListener("resize", scheduleKeyboardCheck);
+window.visualViewport?.addEventListener("resize", scheduleKeyboardCheck);
+window.visualViewport?.addEventListener("scroll", scheduleKeyboardCheck);
+document.addEventListener("focusin", scheduleKeyboardCheck);
+document.addEventListener("focusout", scheduleKeyboardCheck);
+window.addEventListener("pageshow", scheduleKeyboardCheck);
+
+// Rotation : la hauteur de référence change. On recalcule après la transition du système.
 screen.orientation?.addEventListener("change", () => {
-  tallest = 0;
-  setTimeout(watchKeyboard, 300);
+  window.setTimeout(() => {
+    viewportBaseline = window.visualViewport?.height ?? window.innerHeight;
+    watchKeyboard();
+  }, 350);
 });
